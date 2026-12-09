@@ -19606,9 +19606,10 @@ static void disas_simd_three_reg_same_extra(DisasContext* s, uint32_t insn)
         case 0x12: /* SDOT */
         case 0x13: /* UDOT */
         {
-            /* Dot product: 4x 8b signed/unsigned multiply, sum pairs → 32b.
-               vilvl_b + sign/zero-extend, vmulwev_w_h + vmulwod_w_h, vadd_w. */
-            IR2_OPND vreg_d = alloc_fpr_dst(rd);
+            /* Dot product: 4x 8b signed/unsigned multiply, sum groups of
+               four bytes per 32-bit lane. vilvl_b + sign/zero-extend,
+               vmulwev_w_h + vmulwod_w_h, vpickev_w/vpickod_w, vadd_w. */
+            IR2_OPND vreg_d = alloc_fpr_src(rd);
             IR2_OPND vn = alloc_fpr_src(rn);
             IR2_OPND vm = alloc_fpr_src(rm);
             IR2_OPND vn_lo = ra_alloc_ftemp(), vn_hi = ra_alloc_ftemp();
@@ -19637,16 +19638,31 @@ static void disas_simd_three_reg_same_extra(DisasContext* s, uint32_t insn)
             free_alloc_fpr(vz); /* free zero, back to 4 ftemps */
             /* Multiply even/odd pairs, sum. 2 more ftemps = 6 max. */
             IR2_OPND prod_lo = ra_alloc_ftemp(), prod_hi = ra_alloc_ftemp();
+            /* Each of the two halves yields pairs of neighbouring bytes in
+             * lanes 0..3. A lane of UDOT/SDOT holds four bytes, not two, so
+             * pick the even and odd pair sums of both halves together: lane i
+             * of the result is bytes 4i..4i+3. Pairing each half on its own
+             * would put bytes 0,1,8,9 in lane 0 and bytes 2,3,10,11 in lane 1.
+             */
             la_vmulwev_w_h(prod_lo, vn_lo, vm_lo);
             la_vmulwod_w_h(prod_hi, vn_lo, vm_lo);
-            la_vadd_w(vreg_d, prod_lo, prod_hi);
-            la_vmulwev_w_h(prod_lo, vn_hi, vm_hi);
-            la_vmulwod_w_h(prod_hi, vn_hi, vm_hi);
-            la_vadd_w(prod_lo, prod_lo, prod_hi);
+            la_vadd_w(vm_lo, prod_lo, prod_hi); /* pair sums of bytes 0..7 */
+            if (is_q) {
+                la_vmulwev_w_h(prod_lo, vn_hi, vm_hi);
+                la_vmulwod_w_h(prod_hi, vn_hi, vm_hi);
+                la_vadd_w(vm_hi, prod_lo, prod_hi); /* bytes 8..15 */
+            } else {
+                /* Q=0 touches only the low two 32-bit lanes; adding zero in
+                 * the upper lanes leaves the destination's upper half alone. */
+                la_vxor_v(vm_hi, vm_hi, vm_hi);
+            }
+            la_vpickev_w(prod_lo, vm_hi, vm_lo);
+            la_vpickod_w(prod_hi, vm_hi, vm_lo);
+            /* The instruction accumulates into Vd. */
             la_vadd_w(vreg_d, vreg_d, prod_lo);
+            la_vadd_w(vreg_d, vreg_d, prod_hi);
             free_alloc_fpr(prod_lo);
             free_alloc_fpr(prod_hi);
-            if (!is_q) la_vinsgr2vr_d(vreg_d, zero_ir2_opnd, 1);
             store_fpr_dst(rd, vreg_d);
             free_alloc_fpr(vreg_d);
             free_alloc_fpr(vn);
@@ -22539,8 +22555,11 @@ void translate_aarch64_insn(DisasContext* s, CPUState* cpu)
     s->is_nonstreaming = false;
 
     // don't support sme and sve
-    /* FCADD #90/#270 */
-    if ((insn & 0xBF208C00) == 0x2E008400) {
+    /* FCADD #90/#270. The opcode field tells it apart from the AdvSIMD
+     * three-register-same-extra instructions (UDOT/SDOT/...), whose
+     * encodings share the same bits outside of opcode. */
+    if ((insn & 0xBF208C00) == 0x2E008400 &&
+        (((insn >> 11) & 0x1f) == 0x1c || ((insn >> 11) & 0x1f) == 0x1e)) {
         s->insn_type = AARCH64_A64_FCADD;
         goto skip_decode;
     }

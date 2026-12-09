@@ -9,7 +9,7 @@ AARCH64_SRC=$(SRC_PATH)/tests/tcg/aarch64
 VPATH 		+= $(AARCH64_SRC)
 
 # Base architecture tests
-AARCH64_TESTS=fcvt pcalign-a64 lse2-fault lata-flags lata-movwide lata-forkexit lata-tu-overlap lata-ldlit lata-lse-alias lata-stxr-alias lata-mmap-hint lata-exec lata-seccomp lata-uadalp lata-sysreg-io lata-wclear-branch lata-mremap-dontunmap
+AARCH64_TESTS=fcvt pcalign-a64 lse2-fault lata-flags lata-movwide lata-forkexit lata-tu-overlap lata-ldlit lata-lse-alias lata-stxr-alias lata-mmap-hint lata-exec lata-seccomp lata-uadalp lata-udot lata-sysreg-io lata-wclear-branch lata-mremap-dontunmap
 
 fcvt: LDFLAGS+=-lm
 
@@ -18,6 +18,8 @@ lata-forkexit: LDFLAGS+=-pthread
 
 lata-tu-overlap: CFLAGS+=-pthread
 lata-tu-overlap: LDFLAGS+=-pthread
+
+lata-udot: CFLAGS+=-march=armv8.2-a+dotprod
 
 run-fcvt: fcvt
 	$(call run-test,$<,$(QEMU) $<, "$< on $(TARGET_NAME)")
