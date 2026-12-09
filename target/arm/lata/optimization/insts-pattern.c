@@ -225,6 +225,22 @@ static void emit_zero_branch(dt_aarch64_insn b_type, IR2_OPND reg,
     }
 }
 
+/* A fused compare/branch emits the branch inside pattern_type().  Clear any
+ * dirty W-write high bits before that branch is emitted: the clear must run on
+ * both edges, not only on the fallthrough path.
+ */
+static void clear_boundary_gprs(void)
+{
+    if (!clearGprHigh) {
+        return;
+    }
+    for (int i = 0; i < 32; ++i) {
+        if (arm_la_map[i] >= 0) {
+            clear_gpr_high_for_boundary(i);
+        }
+    }
+}
+
 static void trans_CMPI_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_type, int offset)
 {
     int imm = extract32(insn, 10, 12);
@@ -239,6 +255,7 @@ static void trans_CMPI_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
     if(clearGprHigh && sf && arm_la_map[rn] >= 0 && rn != 31){
         clear_gpr_high(rn);
     }
+    clear_boundary_gprs();
 
     /* A compare-and-branch against zero needs neither an immediate nor a
      * two-register compare: EQ/NE map straight to beqz/bnez. */
@@ -282,13 +299,6 @@ static void trans_CMPI_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
         }
     }
 
-    if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
-    }
     lata_vec_materialize_all_dirty();
 
     nzcv_calculate_if_live(s, temp_n, nzcv_op2, reg_n, sf, 0);
@@ -331,6 +341,7 @@ static void trans_CMPE_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
     if (clearGprHigh && sf && arm_la_map[rm] >= 0 && rm != 31) {
         clear_gpr_high(rm);
     }
+    clear_boundary_gprs();
 
     if (is_signed)
     {
@@ -385,13 +396,6 @@ static void trans_CMPE_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
         pattern_type(b_type, &temp_n, &temp, &label);
     }
 
-    if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
-    }
     lata_vec_materialize_all_dirty();
     nzcv_calculate_if_live(s, temp_n, temp, reg_n, sf, 0);
     pattern_goto_tb(s, 0, 4);
@@ -424,6 +428,7 @@ static void trans_CMPS_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
     if (clearGprHigh && sf && arm_la_map[rm] >= 0 && rm != 31) {
         clear_gpr_high(rm);
     }
+    clear_boundary_gprs();
 
     if (imm)
     {
@@ -480,13 +485,6 @@ static void trans_CMPS_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
             extend_w_operand(temp, temp, sign);
             pattern_type(b_type, &temp_n, &temp, &label);
         }
-        if (clearGprHigh) {
-            for (int i = 0; i < 32; ++i) {
-                if (arm_la_map[i] >= 0) {
-                    clear_gpr_high_for_boundary(i);
-                }
-            }
-        }
         lata_vec_materialize_all_dirty();
         nzcv_calculate_if_live(s, temp_n, temp, reg_n, sf, 0);
         pattern_goto_tb(s, 0, 4);
@@ -506,13 +504,6 @@ static void trans_CMPS_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
             extend_w_operand(temp_n, reg_n, sign);
             extend_w_operand(temp, reg_m, sign);
             pattern_type(b_type, &temp_n, &temp, &label);
-        }
-        if (clearGprHigh) {
-            for (int i = 0; i < 32; ++i) {
-                if (arm_la_map[i] >= 0) {
-                    clear_gpr_high_for_boundary(i);
-                }
-            }
         }
         lata_vec_materialize_all_dirty();
         nzcv_calculate_if_live(s, temp_n, reg_m, reg_n, sf, 0);

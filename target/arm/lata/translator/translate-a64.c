@@ -3106,8 +3106,8 @@ static void handle_sys(DisasContext* s, bool isread,
     }
 
     if (ri->type & ARM_CP_IO) {
-        assert(0);
         /* I/O operations must end the TB here (whether read or write) */
+        need_exit_tb = true;
     }
 
     if (isread) {
