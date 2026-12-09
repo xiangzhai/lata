@@ -17729,9 +17729,59 @@ static void disas_simd_three_reg_diff(DisasContext* s, uint32_t insn)
                     if (!fp_access_check(s)) {
                         return;
                     }
-                    lata_unallocated_encoding(s);
+                    {
+                        /* Carry-less 64 x 64 -> 128 multiply.  Q selects the
+                         * source 64-bit lane: 0 for PMULL, 1 for PMULL2.
+                         * Schoolbook shift-and-add over GF(2)[x]:
+                         *   result ^= a << i for every set bit i of b.
+                         * (a_hi:a_lo) holds a << i; b is shifted right so its
+                         * next bit is always bit 0.  The loop ends when b is 0,
+                         * which is no later than 64 iterations. */
+                        IR2_OPND vreg_d = alloc_fpr_dst(rd);
+                        IR2_OPND vreg_n = alloc_fpr_src(rn);
+                        IR2_OPND vreg_m = alloc_fpr_src(rm);
+                        IR2_OPND a_lo = ra_alloc_itemp();
+                        IR2_OPND a_hi = ra_alloc_itemp();
+                        IR2_OPND b = ra_alloc_itemp();
+                        IR2_OPND r_lo = ra_alloc_itemp();
+                        IR2_OPND r_hi = ra_alloc_itemp();
+                        IR2_OPND mask = ra_alloc_itemp();
+                        IR2_OPND tmp = ra_alloc_itemp();
+                        IR2_OPND loop = ir2_opnd_new_type(IR2_OPND_LABEL);
+                        int lane = is_q ? 1 : 0;
+                        la_vpickve2gr_du(a_lo, vreg_n, lane);
+                        la_vpickve2gr_du(b, vreg_m, lane);
+                        la_mov64(a_hi, zero_ir2_opnd);
+                        la_mov64(r_lo, zero_ir2_opnd);
+                        la_mov64(r_hi, zero_ir2_opnd);
+                        la_label(loop);
+                        la_andi(mask, b, 1);
+                        la_sub_d(mask, zero_ir2_opnd, mask);
+                        la_and(tmp, a_lo, mask);
+                        la_xor(r_lo, r_lo, tmp);
+                        la_and(tmp, a_hi, mask);
+                        la_xor(r_hi, r_hi, tmp);
+                        la_srli_d(tmp, a_lo, 63);
+                        la_slli_d(a_hi, a_hi, 1);
+                        la_or(a_hi, a_hi, tmp);
+                        la_slli_d(a_lo, a_lo, 1);
+                        la_srli_d(b, b, 1);
+                        la_bnez(b, loop);
+                        la_vinsgr2vr_d(vreg_d, r_lo, 0);
+                        la_vinsgr2vr_d(vreg_d, r_hi, 1);
+                        store_fpr_dst(rd, vreg_d);
+                        free_alloc_fpr(vreg_d);
+                        free_alloc_fpr(vreg_n);
+                        free_alloc_fpr(vreg_m);
+                        free_alloc_gpr(a_lo);
+                        free_alloc_gpr(a_hi);
+                        free_alloc_gpr(b);
+                        free_alloc_gpr(r_lo);
+                        free_alloc_gpr(r_hi);
+                        free_alloc_gpr(mask);
+                        free_alloc_gpr(tmp);
+                    }
                     return;
-                    break;
 
                 default:
                     lata_unallocated_encoding(s);
@@ -20996,6 +21046,34 @@ static void disas_simd_two_reg_misc_fp16(DisasContext* s, uint32_t insn)
     fpop = deposit32(fpop, 6, 1, u);
     if (!fp_access_check(s)) return;
     switch (fpop) {
+        case 0x2f: /* FABS */
+        case 0x6f: /* FNEG */
+        {
+            /* Sign bit operations on half precision do not round or trap;
+             * they are a mask on bit 15 of each element. */
+            if (is_scalar) {
+                lata_unallocated_encoding(s);
+                return;
+            }
+            IR2_OPND vreg_d = alloc_fpr_dst(rd);
+            IR2_OPND vreg_n = alloc_fpr_src(rn);
+            IR2_OPND vmask = ra_alloc_ftemp();
+            IR2_OPND igpr = ra_alloc_itemp();
+            li_d(igpr, fpop == 0x6f ? 0x8000 : 0x7fff);
+            la_vreplgr2vr_h(vmask, igpr);
+            if (fpop == 0x6f)
+                la_vxor_v(vreg_d, vreg_n, vmask);
+            else
+                la_vand_v(vreg_d, vreg_n, vmask);
+            if (!is_q)
+                la_vinsgr2vr_d(vreg_d, zero_ir2_opnd, 1);
+            store_fpr_dst(rd, vreg_d);
+            free_alloc_fpr(vreg_d);
+            free_alloc_fpr(vreg_n);
+            free_alloc_fpr(vmask);
+            free_alloc_gpr(igpr);
+            return;
+        }
         case 0x1d: /* SCVTF */
         case 0x5d: /* UCVTF */
             handle_simd_intfp_conv(s, rd, rn, is_scalar ? 1 : (is_q ? 8 : 4),
