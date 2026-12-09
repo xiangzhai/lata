@@ -3568,7 +3568,9 @@ static void lata_store_exclusive(DisasContext* s, int rs, int rt, int rt2,
         }
         free_alloc_gpr(reg_t2);
     } else {
-        assert(rs != rt);
+        /* Rs may be the same register as Rt (STXR with rs == rt); each case below
+         * reads the stored value from reg_t before SC writes the status to reg_s,
+         * so the two can share the mapped register. */
         /*  LL/SC支持4字节和8字节，1字节和2字节使用普通的访存指令
             在单线程下不会出现问题。
         */
