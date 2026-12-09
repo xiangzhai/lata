@@ -24,6 +24,10 @@
 #include "user-mmap.h"
 #include "target_mman.h"
 
+#ifndef MREMAP_DONTUNMAP
+#define MREMAP_DONTUNMAP 4
+#endif
+
 static pthread_mutex_t mmap_mutex = PTHREAD_MUTEX_INITIALIZER;
 static __thread int mmap_lock_count;
 
@@ -864,7 +868,8 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
         host_addr = mremap(g2h_untagged(old_addr), old_size, new_size,
                            flags, g2h_untagged(new_addr));
 
-        if (reserved_va && host_addr != MAP_FAILED) {
+        if (reserved_va && host_addr != MAP_FAILED &&
+            !(flags & MREMAP_DONTUNMAP)) {
             /*
              * If new and old addresses overlap then the above mremap will
              * already have failed with EINVAL.
@@ -883,7 +888,7 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
             host_addr = mremap(g2h_untagged(old_addr), old_size, new_size,
                                flags | MREMAP_FIXED,
                                g2h_untagged(mmap_start));
-            if (reserved_va) {
+            if (reserved_va && !(flags & MREMAP_DONTUNMAP)) {
                 mmap_reserve_or_unmap(old_addr, old_size);
             }
         }
