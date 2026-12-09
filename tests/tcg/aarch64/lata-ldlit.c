@@ -47,6 +47,15 @@ int main(void)
     uint64_t (*fn64)(void);
     uint64_t (*fn32)(void);
     uint64_t (*fn32s)(void);
+    uint64_t (*fnf32)(void);
+    uint64_t (*fnf64)(void);
+    void (*fnq)(void *);
+    unsigned char qbuf[16];
+    const uint32_t slit = 0x89abcdefU;
+    static const unsigned char qlit[16] = {
+        0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+    };
     uint32_t *base;
     int failures = 0;
 
@@ -67,9 +76,39 @@ int main(void)
     emit_literal_load(base + 16, INSN_LDR_W0_8, 0x89abcdefULL);
     emit_literal_load(base + 32, INSN_LDRSW_X0_8, 0x80000001ULL);
 
+    /*
+     * Load register (literal), vector version.  The SIMD forms use the same
+     * PC-relative addressing but a different decoder entry:
+     *
+     *   LDR S0, #12 ; FMOV W0, S0 ; RET ; <4-byte literal>
+     *   LDR D0, #12 ; FMOV X0, D0 ; RET ; <8-byte literal>
+     *   LDR Q0, #20 ; STR Q0, [X0] ; RET ; <pad> ; <16-byte literal>
+     */
+    base[48] = 0x1c000060U; /* ldr s0, #12 */
+    base[49] = 0x1e260000U; /* fmov w0, s0 */
+    base[50] = INSN_RET;
+    memcpy(&base[51], &slit, sizeof(slit));
+
+    {
+        const uint64_t dlit = 0xaabbccddeeff0011ULL;
+
+        base[56] = 0x5c000060U; /* ldr d0, #12 */
+        base[57] = 0x9e660000U; /* fmov x0, d0 */
+        base[58] = INSN_RET;
+        memcpy(&base[59], &dlit, sizeof(dlit));
+    }
+
+    base[64] = 0x9c0000a0U; /* ldr q0, #20 */
+    base[65] = 0x3d800000U; /* str q0, [x0] */
+    base[66] = INSN_RET;
+    memcpy(&base[69], qlit, sizeof(qlit));
+
     fn64 = (uint64_t (*)(void))base;
     fn32 = (uint64_t (*)(void))(base + 16);
     fn32s = (uint64_t (*)(void))(base + 32);
+    fnf32 = (uint64_t (*)(void))(base + 48);
+    fnf64 = (uint64_t (*)(void))(base + 56);
+    fnq = (void (*)(void *))(base + 64);
 
     __builtin___clear_cache((char *)map, (char *)map + page_size);
 
@@ -79,6 +118,17 @@ int main(void)
                       "32-bit literal zero extend");
     failures += check(fn32s(), 0xffffffff80000001ULL,
                       "32-bit literal sign extend");
+    failures += check(fnf32(), 0x0000000089abcdefULL,
+                      "32-bit floating-point literal load");
+    failures += check(fnf64(), 0xaabbccddeeff0011ULL,
+                      "64-bit floating-point literal load");
+
+    memset(qbuf, 0, sizeof(qbuf));
+    fnq(qbuf);
+    if (memcmp(qbuf, qlit, sizeof(qlit)) != 0) {
+        printf("FAIL: 128-bit floating-point literal load\n");
+        failures++;
+    }
 
     if (failures) {
         printf("lata-ldlit: %d failure(s)\n", failures);

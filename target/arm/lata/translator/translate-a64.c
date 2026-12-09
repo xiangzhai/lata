@@ -4109,11 +4109,29 @@ static bool trans_LD_lit(DisasContext* s)
     return true;
 }
 
+static bool assist_trans_LDR_v_i(IR2_OPND* vreg_t, IR2_OPND* reg_n,
+                                 int64_t offset, uint64_t sz, unsigned rt);
+
 static bool trans_LD_lit_v(DisasContext* s)
 {
     /* Load register (literal), vector version */
-    lata_unallocated_encoding(s);
-    return true;
+    arg_ldlit* a = &(s->arg.f_ldlit);
+    uint64_t addr = s->pc_curr + a->imm;
+    IR2_OPND vreg_d = alloc_fpr_dst(a->rt);
+    IR2_OPND reg_a = ra_alloc_itemp();
+    bool high_clean;
+
+    li_d(reg_a, addr);
+    high_clean = assist_trans_LDR_v_i(&vreg_d, &reg_a, 0, a->sz, a->rt);
+
+    if (a->sz < 4) {
+        store_scalar_fpr_dst(a->rt, vreg_d, a->sz, high_clean);
+    } else {
+        store_fpr_dst(a->rt, vreg_d);
+    }
+
+    free_alloc_gpr(reg_a);
+    free_alloc_fpr(vreg_d);
     return true;
 }
 
