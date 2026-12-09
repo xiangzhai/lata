@@ -2649,10 +2649,12 @@ static bool trans_CRYPTO(DisasContext* s)
         /* SHA512/SM3/SM4 3-reg */
         if ((insn & 0xFFE0B000) == 0xCE608000) {
             void* func3 = NULL;
-            int sub_o = extract32(insn, 10, 1);
-            int sub_opcode;
+            /* The opcode is bits 11:10, as the architecture's C3.6 table
+             * and the upstream decoder have it; bit 14 selects the
+             * SM3/SM4 group.  Bits 13:12 are fixed zero here. */
+            int sub_opcode = extract32(insn, 10, 2);
+            int sub_o = extract32(insn, 14, 1);
             if (sub_o == 0) {
-                sub_opcode = extract32(insn, 12, 2);
                 switch (sub_opcode) {
                     case 0:
                         if (!dc_isar_feature(aa64_sha512, s)) goto crypto_undef;
@@ -2673,7 +2675,6 @@ static bool trans_CRYPTO(DisasContext* s)
                     default: goto crypto_undef;
                 }
             } else {
-                sub_opcode = extract32(insn, 12, 2);
                 switch (sub_opcode) {
                     case 0:
                         if (!dc_isar_feature(aa64_sm3, s)) goto crypto_undef;
