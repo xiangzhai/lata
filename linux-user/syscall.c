@@ -14157,6 +14157,27 @@ abi_long do_syscall(CPUArchState *cpu_env, int num, abi_long arg1,
     CPUState *cpu = env_cpu(cpu_env);
     abi_long ret;
 
+    /*
+     * Darling: report the guest protection of the page at arg1.
+     *
+     * The host's own mapping of a guest page cannot be used for this: a host
+     * page can be larger than a guest page (in which case target_mprotect()
+     * has to sum the protections of all the guest pages sharing the host
+     * page), and this translator never maps guest pages executable on the
+     * host. The emulated kernel (Darling's darlingserver) asks the guest for
+     * the protection it sees instead of reading /proc/self/maps.
+     *
+     * Returns the VM_PROT_* bits (which are the same as PROT_*), or -ENOMEM
+     * if the page is not mapped.
+     */
+    if (num == 0x4c41) {
+        int flags = page_get_flags((abi_ulong)arg1);
+        if (!(flags & PAGE_VALID)) {
+            return -TARGET_ENOMEM;
+        }
+        return flags & PAGE_BITS;
+    }
+
 #ifdef DEBUG_ERESTARTSYS
     /* Debug-only code for exercising the syscall-restart code paths
      * in the per-architecture cpu main loops: restart every syscall
