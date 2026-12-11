@@ -115,11 +115,17 @@ static int validate_prot_to_pageflags(int prot)
  *
  * Pages that are executable by the guest will never be executed
  * by the host, but the host will need to be able to read them.
+ *
+ * Keep PROT_EXEC on the host mapping as well: the emulated kernel
+ * (Darling's darlingserver) derives guest protections from /proc/self/maps
+ * (dtape_hooks->task_get_memory_region_info()), so dropping exec here makes
+ * every executable guest region look read-only to it. That breaks, for
+ * example, mach_vm_remap() of an executable region: the remapped copy is then
+ * created without PROT_EXEC and the guest faults on the first fetch.
  */
 static int target_to_host_prot(int prot)
 {
-    return (prot & (PROT_READ | PROT_WRITE)) |
-           (prot & PROT_EXEC ? PROT_READ : 0);
+    return prot & (PROT_READ | PROT_WRITE | PROT_EXEC);
 }
 
 /* NOTE: all the constants are the HOST ones, but addresses are target. */
