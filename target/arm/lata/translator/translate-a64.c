@@ -2737,30 +2737,27 @@ static bool trans_FCADD(DisasContext* s)
     IR2_OPND te = ra_alloc_ftemp();
     IR2_OPND to2 = ra_alloc_ftemp();
 
-    if (size == 0) { /* f32: encoded size=0 for FCADD */
+    if (size == 2) { /* f32: 4S is encoded with size==2 in FCADD */
         IR2_OPND vn_e = ra_alloc_ftemp(), vn_o = ra_alloc_ftemp();
         IR2_OPND vm_e = ra_alloc_ftemp(), vm_o = ra_alloc_ftemp();
-        IR2_OPND r1 = ra_alloc_ftemp(), r2 = ra_alloc_ftemp();
-        la_vilvl_w(ve, vn_re, vm_im);
-        la_vilvh_w(vo, vn_re, vm_im);
-        la_vilvl_w(vn_e, ve, vo);
-        la_vilvh_w(vm_e, ve, vo);
-        la_vilvh_w(vn_o, vn_e, vn_e);
-        la_vilvh_w(vm_o, vm_e, vm_e);
+        /* LSX vilvl/vilvh name the second source first, so build the
+         * even/odd lanes with vshuf4i.w instead. */
+        la_vshuf4i_w(ve, vn_re, 0x88);   /* [v0, v2, v0, v2] */
+        la_vshuf4i_w(vo, vn_re, 0xdd);   /* [v1, v3, v1, v3] */
+        la_vshuf4i_w(vn_e, vm_im, 0xdd); /* [w1, w3, w1, w3] */
+        la_vshuf4i_w(vm_e, vm_im, 0x88); /* [w0, w2, w0, w2] */
         if (is270) {
-            la_vfadd_s(r1, vn_e, vm_o);
-            la_vfsub_s(r2, vn_o, vm_e);
+            la_vfadd_s(vn_o, ve, vn_e);  /* re */
+            la_vfsub_s(vm_o, vo, vm_e);  /* im */
         } else {
-            la_vfsub_s(r1, vn_e, vm_o);
-            la_vfadd_s(r2, vn_o, vm_e);
+            la_vfsub_s(vn_o, ve, vn_e);  /* re */
+            la_vfadd_s(vm_o, vo, vm_e);  /* im */
         }
-        la_vilvl_w(vd, r1, r2);
+        la_vilvl_w(vd, vm_o, vn_o);      /* [re0, im0, re1, im1] */
         free_alloc_fpr(vn_e);
         free_alloc_fpr(vn_o);
         free_alloc_fpr(vm_e);
         free_alloc_fpr(vm_o);
-        free_alloc_fpr(r1);
-        free_alloc_fpr(r2);
     } else { /* f64: reuse pre-allocated ftemps to stay within pool limit */
         /* Free unused ve/vo/te/to2, reuse as temp FPRs */
         free_alloc_fpr(te);
@@ -2803,7 +2800,7 @@ static bool trans_FCADD(DisasContext* s)
     free_alloc_fpr(vd);
     free_alloc_fpr(vn_re);
     free_alloc_fpr(vm_im);
-    if (size == 0) {
+    if (size == 2) {
         free_alloc_fpr(ve);
         free_alloc_fpr(vo);
         free_alloc_fpr(te);
@@ -19754,31 +19751,29 @@ static void disas_simd_three_reg_same_extra(DisasContext* s, uint32_t insn)
             bool is270 = (opcode == 0x1e);
             if (size != 3) {
                 /* FCADD: complex add with rotation. Use per-element extraction for simplicity. */
-                int esize = (size == 0) ? 1 : 3; /* 0→f32(word), else→f64(dword) */
+                int esize = (size == 2) ? 1 : 3; /* 2→4S(f32 word), 3→2D(f64 dword) */
                 if (esize == 1) {                /* f32 */
                     IR2_OPND vn_e = ra_alloc_ftemp(), vn_o = ra_alloc_ftemp();
                     IR2_OPND vm_e = ra_alloc_ftemp(), vm_o = ra_alloc_ftemp();
-                    IR2_OPND r1 = ra_alloc_ftemp(), r2 = ra_alloc_ftemp();
-                    la_vilvl_w(ve, vn_re, vm_im);
-                    la_vilvh_w(vo, vn_re, vm_im);
-                    la_vilvl_w(vn_e, ve, vo);
-                    la_vilvh_w(vm_e, ve, vo);
-                    la_vilvh_w(vn_o, vn_e, vn_e);
-                    la_vilvh_w(vm_o, vm_e, vm_e);
+                    /* LSX vilvl/vilvh name the second source first, so build
+                     * the even/odd lanes with vshuf4i.w instead. */
+                    la_vshuf4i_w(ve, vn_re, 0x88);   /* [v0, v2, v0, v2] */
+                    la_vshuf4i_w(vo, vn_re, 0xdd);   /* [v1, v3, v1, v3] */
+                    la_vshuf4i_w(vn_e, vm_im, 0xdd); /* [w1, w3, w1, w3] */
+                    la_vshuf4i_w(vm_e, vm_im, 0x88); /* [w0, w2, w0, w2] */
                     if (is270) {
-                        la_vfadd_s(r1, vn_e, vm_o);
-                        la_vfsub_s(r2, vn_o, vm_e);
+                        la_vfadd_s(vn_o, ve, vn_e);  /* re */
+                        la_vfsub_s(vm_o, vo, vm_e);  /* im */
                     } else {
-                        la_vfsub_s(r1, vn_e, vm_o);
-                        la_vfadd_s(r2, vn_o, vm_e);
+                        la_vfsub_s(vn_o, ve, vn_e);  /* re */
+                        la_vfadd_s(vm_o, vo, vm_e);  /* im */
                     }
-                    la_vilvl_w(vd, r1, r2);
+                    /* vilvl.w names the second source first: [re0, im0, re1, im1] */
+                    la_vilvl_w(vd, vm_o, vn_o);
                     free_alloc_fpr(vn_e);
                     free_alloc_fpr(vn_o);
                     free_alloc_fpr(vm_e);
                     free_alloc_fpr(vm_o);
-                    free_alloc_fpr(r1);
-                    free_alloc_fpr(r2);
                 } else { /* f64: 2 elements */
                     IR2_OPND g0 = ra_alloc_itemp(), g1 = ra_alloc_itemp();
                     IR2_OPND g2 = ra_alloc_itemp(), g3 = ra_alloc_itemp();
@@ -22879,6 +22874,10 @@ bool tr_ir2_generate(struct TranslationBlock* tb)
         }
         last_is_jmp = fused_here ? DISAS_NEXT : pir1->base->is_jmp;
         lata_gpr_cache_end_insn();
+        /* Vector translation allocates host FP temporaries and does not keep
+         * any across guest instructions.  Release them per IR1 so a long
+         * straight-line vector sequence cannot exhaust the host-temp pool. */
+        lsenv->tr_data->ftemp_status = 0;
         lata_df_advance_insn();
 #ifndef CONFIG_LATA_TU
         tcg_ctx->gen_insn_end_off[i] = (lsenv->tr_data->real_ir2_inst_num) << 2;

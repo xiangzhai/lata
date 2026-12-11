@@ -70,6 +70,10 @@
 #define FTEMP4          4
 #define FTEMP5          5
 #define FTEMP6          6
+#define FTEMP7          7
+#define FTEMP8          8
+#define FTEMP9          9
+#define FTEMP10         10
 
 /*
  * LA registers

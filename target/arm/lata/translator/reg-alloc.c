@@ -201,7 +201,11 @@ const int reg_ftemp_map[] = {
     REG_MAP_DEF(FTEMP3, 12),
     REG_MAP_DEF(FTEMP4, 13),
     REG_MAP_DEF(FTEMP5, 14),
-    // REG_MAP_DEF(FTEMP6, 15),
+    REG_MAP_DEF(FTEMP6, 15),
+    REG_MAP_DEF(FTEMP7, 5),
+    REG_MAP_DEF(FTEMP8, 6),
+    REG_MAP_DEF(FTEMP9, 7),
+    REG_MAP_DEF(FTEMP10, 8),
 };
 
 const int reg_ftemp_reverse_map[32] = {
@@ -212,7 +216,11 @@ const int reg_ftemp_reverse_map[32] = {
     REG_MAP_DEF(12, FTEMP3),
     REG_MAP_DEF(13, FTEMP4),
     REG_MAP_DEF(14, FTEMP5),
-    // REG_MAP_DEF(15, FTEMP6),
+    REG_MAP_DEF(15, FTEMP6),
+    REG_MAP_DEF(5, FTEMP7),
+    REG_MAP_DEF(6, FTEMP8),
+    REG_MAP_DEF(7, FTEMP9),
+    REG_MAP_DEF(8, FTEMP10),
     // REG_MAP_DEF(16 ... 31, INVALID_TEMP),
 };
 
