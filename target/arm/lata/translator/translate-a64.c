@@ -3944,6 +3944,16 @@ static bool trans_CAS(DisasContext* s)
     }
 
     arg_CAS* a = &(s->arg.f_decode_insn3221);
+    /* The address is always used as a full 64-bit value, and a 64-bit CAS
+     * compares/stores the full X registers.  A preceding 32-bit write marks
+     * the register for lazy zero-extension; clear it before materializing
+     * the operands, otherwise a W write of e.g. 0x7fffffff is seen as
+     * 0xffffffff7fffffff by the 64-bit compare. */
+    clear_gpr_high(a->rn);
+    if (a->sz == 3) {
+        clear_gpr_high(a->rs);
+        clear_gpr_high(a->rt);
+    }
     IR2_OPND reg_s = alloc_gpr_src(a->rs);
     IR2_OPND reg_t = alloc_gpr_src(a->rt);
     IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
@@ -4067,6 +4077,9 @@ static bool trans_CAS(DisasContext* s)
     }
 
     store_gpr_dst(a->rs, reg_s);
+    if (a->rs != 31 && arm_la_map[a->rs] >= 0 && clearGprHigh) {
+        set_w_write_flag(a->rs, a->sz == 3);
+    }
     free_alloc_gpr(reg_s);
     free_alloc_gpr(reg_t);
     free_alloc_gpr(reg_n);
