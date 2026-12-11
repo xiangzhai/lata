@@ -13,7 +13,9 @@ overlap child crash, without depending on a particular model response.
 """
 
 import argparse
+import copy
 import fcntl
+import json
 import os
 import pty
 import re
@@ -500,9 +502,51 @@ def run_darwin_tui(args):
         shutil.rmtree(prefix, ignore_errors=True)
 
 
+UNSET = object()
+
+
+def read_claude_config():
+    path = os.path.expanduser("~/.claude.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return path, json.load(f)
+    except (OSError, ValueError):
+        return path, None
+
+
+def write_claude_config(path, data):
+    if data is None:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
+    except OSError:
+        pass
+
+
 def run_claude_tui(args):
     if not os.path.isfile(args.claude):
         return skip("claude binary not found: %s" % args.claude)
+
+    # The fullscreen renderer is the path that loads the native module and
+    # exercises BLR/RET with PSTATE.BTYPE set.  After an earlier startup
+    # failure claude records boot strikes and silently uses the classic
+    # renderer, which hides that regression.  Force a fullscreen attempt and
+    # restore the user's state afterwards.
+    cfg_path, cfg = read_claude_config()
+    saved = {}
+    if cfg is not None:
+        for key in ("fullscreenBootStrikes", "fullscreenBootPending"):
+            if key in cfg:
+                saved[key] = copy.deepcopy(cfg[key])
+            else:
+                saved[key] = UNSET
+        strikes = cfg.get("fullscreenBootStrikes")
+        strikes = dict(strikes) if isinstance(strikes, dict) else {}
+        strikes["count"] = 0
+        cfg["fullscreenBootStrikes"] = strikes
+        cfg.pop("fullscreenBootPending", None)
+        write_claude_config(cfg_path, cfg)
 
     argv = [args.qemu, "-L", args.sysroot, args.claude]
     app = PtyApp(argv, cwd=REPO_ROOT)
@@ -521,6 +565,13 @@ def run_claude_tui(args):
         return 0
     finally:
         app.close()
+        if cfg is not None:
+            for key, value in saved.items():
+                if value is UNSET:
+                    cfg.pop(key, None)
+                else:
+                    cfg[key] = value
+            write_claude_config(cfg_path, cfg)
 
 
 def main():

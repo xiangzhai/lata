@@ -2001,6 +2001,15 @@ static bool trans_RET(DisasContext* s)
             }
         }
     }
+    /*
+     * RET does not set PSTATE.BTYPE, and upstream QEMU clears it after the
+     * instruction because the branch is DISAS_JUMP, not DISAS_NORETURN.
+     * LATA's indirect-branch exit is DISAS_NORETURN, which skips the generic
+     * reset in tr_ir2_generate(); without this the return address inherits
+     * the caller's BTYPE (2 from BLR) and is wrongly checked as a BTI
+     * landing pad.
+     */
+    lata_reset_btype(s);
     gen_goto_tb_indirect_boundary(s, a->rn, LATA_TU_BOUNDARY_RET);
     // s->base->is_jmp = DISAS_NORETURN;
 
