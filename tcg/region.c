@@ -467,9 +467,12 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_cpus)
 /*
  * As user-mode emulation typically means running multiple instances
  * of the translator don't go too nuts with our default code gen
- * buffer lest we make things too hard for the OS.
+ * buffer lest we make things too hard for the OS.  JIT-heavy guests
+ * (browsers/JavaScript runtimes) can still invalidate and regenerate
+ * TBs at a high rate, so use a larger arena to avoid frequent flushes
+ * and repeated retranslation of their hot code.
  */
-#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (128 * MiB)
+#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (512 * MiB)
 #else
 /*
  * We expect most system emulation to run one or two guests per host.
