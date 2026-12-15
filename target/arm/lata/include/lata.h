@@ -24,6 +24,16 @@ typedef enum LataFAMMode {
     LATA_FAM_FAST = 1,
 } LataFAMMode;
 
+/*
+ * Generated FAM lookups compare the hot AArch64 user-mode key against zero.
+ * The key stored in an entry is XORed with these fixed biases; any other key
+ * is still compared exactly by materializing key ^ bias.  The values match
+ * the common AArch64 user-mode TB key (cs_base with BTYPE=0 and
+ * flags=AARCH64_STATE, cflags=CF_PARALLEL).
+ */
+#define LATA_FAM_CS_BASE_BIAS UINT64_C(0x9301)
+#define LATA_FAM_FLAGS_CFLAGS_BIAS UINT64_C(0x0008000000000001)
+
 struct LataFAMEntry {
     uint64_t pc;
     uint64_t cs_base;

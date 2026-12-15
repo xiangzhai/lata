@@ -413,6 +413,18 @@ static void lata_clean_pc_tbi(DisasContext *s, IR2_OPND dst, IR2_OPND src)
 {
     int tbi = s->tbii;
 
+    /*
+     * TBI and the two-range sign extension only change bits [63:56] and
+     * sign-extend from bit 55.  When the reserved guest window ends at or
+     * below bit 55, the final confinement mask discards every bit those
+     * transformations could change, so a single bstrpick is cheaper and
+     * equivalent.
+     */
+    if (lata_guest_va_msb() <= 55) {
+        lata_confine_guest_addr(dst, src);
+        return;
+    }
+
     if (tbi == 0) {
         la_mov64(dst, src);
     } else if (!regime_has_2_ranges(s->mmu_idx)) {
@@ -1068,6 +1080,19 @@ static TranslationBlock *lata_lookup_direct_branch_tb(DisasContext *s,
 #endif
 }
 
+static void lata_emit_fam_check_biased_key(IR2_OPND value,
+                                           uint64_t expected_key,
+                                           IR2_OPND scratch,
+                                           IR2_OPND miss)
+{
+    if (expected_key == 0) {
+        la_bnez(value, miss);
+    } else {
+        li_d(scratch, expected_key);
+        la_bne(value, scratch, miss);
+    }
+}
+
 static void lata_emit_fam_keyed_lookup(DisasContext *s, IR2_OPND target_pc,
                                        LataFAMKind fam_kind,
                                        uint64_t expected_cs_base)
@@ -1083,7 +1108,6 @@ static void lata_emit_fam_keyed_lookup(DisasContext *s, IR2_OPND target_pc,
     IR2_OPND entry = ra_alloc_itemp();
     IR2_OPND tb_ptr = ra_alloc_itemp();
     IR2_OPND scratch = ra_alloc_itemp();
-    IR2_OPND cpu_ptr = ra_alloc_itemp();
 
     LATA_FAM_PROFILE_LOOKUP(scratch, fam_kind);
 
@@ -1091,14 +1115,12 @@ static void lata_emit_fam_keyed_lookup(DisasContext *s, IR2_OPND target_pc,
         !lata_fam_cflags_supported(tb_cflags(tb))) {
         la_b(unsupported_miss);
     } else {
-        li_d(cpu_ptr, env_offset(lata_cpu_state));
-        la_ldx_d(cpu_ptr, env_ir2_opnd, cpu_ptr);
-        la_ld_wu(scratch, cpu_ptr, offsetof(CPUState, cflags_next_tb));
-        li_d(entry, UINT32_MAX);
+        la_ld_w(scratch, env_ir2_opnd,
+                env_offset_cpu_state(offsetof(CPUState, cflags_next_tb)));
+        li_d(entry, -1);
         la_bne(scratch, entry, unsupported_miss);
 
-        li_d(cache, env_offset(lata_fam_cache));
-        la_ldx_d(cache, env_ir2_opnd, cache);
+        la_ld_d(cache, env_ir2_opnd, env_offset(lata_fam_cache));
         la_beqz(cache, empty_miss);
 
         la_srli_d(entry, target_pc, TB_JMP_CACHE_BITS);
@@ -1110,15 +1132,16 @@ static void lata_emit_fam_keyed_lookup(DisasContext *s, IR2_OPND target_pc,
 
         la_ld_d(scratch, entry, offsetof(LataFAMEntry, pc));
         la_bne(scratch, target_pc, key_miss);
-        li_d(scratch, expected_cs_base);
         la_ld_d(cache, entry, offsetof(LataFAMEntry, cs_base));
-        la_bne(cache, scratch, key_miss);
-        li_d(scratch, tb->flags);
-        la_ld_wu(cache, entry, offsetof(LataFAMEntry, flags));
-        la_bne(cache, scratch, key_miss);
-        li_d(scratch, tb_cflags(tb) & ~CF_INVALID);
-        la_ld_wu(cache, entry, offsetof(LataFAMEntry, cflags));
-        la_bne(cache, scratch, key_miss);
+        lata_emit_fam_check_biased_key(
+            cache, expected_cs_base ^ LATA_FAM_CS_BASE_BIAS, scratch,
+            key_miss);
+        la_ld_d(cache, entry, offsetof(LataFAMEntry, flags_cflags));
+        lata_emit_fam_check_biased_key(
+            cache,
+            ((((uint64_t)(tb_cflags(tb) & ~CF_INVALID)) << 32) |
+             tb->flags) ^ LATA_FAM_FLAGS_CFLAGS_BIAS,
+            scratch, key_miss);
 
         la_ld_d(tb_ptr, entry, offsetof(LataFAMEntry, tb));
         la_beqz(tb_ptr, empty_miss);
@@ -1169,7 +1192,6 @@ static void lata_emit_fam_keyed_lookup(DisasContext *s, IR2_OPND target_pc,
     la_label(miss);
     LATA_FAM_PROFILE_MISS(scratch, fam_kind);
 
-    free_alloc_gpr(cpu_ptr);
     free_alloc_gpr(scratch);
     free_alloc_gpr(tb_ptr);
     free_alloc_gpr(entry);
@@ -1198,14 +1220,12 @@ static void lata_emit_fam_fast_lookup(DisasContext *s, IR2_OPND target_pc,
         !lata_fam_cflags_supported(tb_cflags(tb))) {
         la_b(unsupported_miss);
     } else {
-        li_d(entry, env_offset(lata_cpu_state));
-        la_ldx_d(entry, env_ir2_opnd, entry);
-        la_ld_wu(scratch, entry, offsetof(CPUState, cflags_next_tb));
-        li_d(entry, UINT32_MAX);
+        la_ld_w(scratch, env_ir2_opnd,
+                env_offset_cpu_state(offsetof(CPUState, cflags_next_tb)));
+        li_d(entry, -1);
         la_bne(scratch, entry, unsupported_miss);
 
-        li_d(entry, env_offset(lata_fam_cache));
-        la_ldx_d(entry, env_ir2_opnd, entry);
+        la_ld_d(entry, env_ir2_opnd, env_offset(lata_fam_cache));
         la_beqz(entry, empty_miss);
 
         /*
@@ -1224,14 +1244,17 @@ static void lata_emit_fam_fast_lookup(DisasContext *s, IR2_OPND target_pc,
         la_ld_d(host_ptr, entry, offsetof(LataFAMEntry, pc));
         la_bne(host_ptr, target_pc, key_miss);
 
-        li_d(scratch, expected_cs_base);
         la_ld_d(host_ptr, entry, offsetof(LataFAMEntry, cs_base));
-        la_bne(host_ptr, scratch, key_miss);
+        lata_emit_fam_check_biased_key(
+            host_ptr, expected_cs_base ^ LATA_FAM_CS_BASE_BIAS, scratch,
+            key_miss);
 
-        li_d(scratch, (((uint64_t)(tb_cflags(tb) & ~CF_INVALID)) << 32) |
-              tb->flags);
         la_ld_d(host_ptr, entry, offsetof(LataFAMEntry, flags_cflags));
-        la_bne(host_ptr, scratch, key_miss);
+        lata_emit_fam_check_biased_key(
+            host_ptr,
+            ((((uint64_t)(tb_cflags(tb) & ~CF_INVALID)) << 32) |
+             tb->flags) ^ LATA_FAM_FLAGS_CFLAGS_BIAS,
+            scratch, key_miss);
 
         la_ld_d(host_ptr, entry, offsetof(LataFAMEntry, host_ptr));
         la_beqz(host_ptr, invalid_miss);

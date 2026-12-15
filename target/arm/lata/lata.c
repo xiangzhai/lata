@@ -1268,8 +1268,11 @@ static bool lata_fam_entry_has_tb(LataFAMCache *cache, LataFAMEntry *entry,
                                   uint32_t index, TranslationBlock *tb,
                                   uint32_t cflags)
 {
-    if (entry->pc != tb->pc || entry->cs_base != tb->cs_base ||
-        entry->flags != tb->flags || entry->cflags != cflags) {
+    if (entry->pc != tb->pc ||
+        entry->cs_base != (tb->cs_base ^ LATA_FAM_CS_BASE_BIAS) ||
+        entry->flags_cflags !=
+            ((((uint64_t)cflags << 32) | tb->flags) ^
+             LATA_FAM_FLAGS_CFLAGS_BIAS)) {
         return false;
     }
 
@@ -1424,9 +1427,10 @@ void lata_fam_add_tb(CPUArchState *env, TranslationBlock *tb)
         qatomic_set(&cache->fast_tbs[index], NULL);
     }
     entry->pc = tb->pc;
-    entry->cs_base = tb->cs_base;
-    entry->flags = tb->flags;
-    entry->cflags = cflags;
+    entry->cs_base = tb->cs_base ^ LATA_FAM_CS_BASE_BIAS;
+    entry->flags_cflags =
+        ((((uint64_t)cflags << 32) | tb->flags) ^
+         LATA_FAM_FLAGS_CFLAGS_BIAS);
     if (cache->fast_tbs) {
         qatomic_store_release(&cache->fast_tbs[index], tb);
         qatomic_store_release(&entry->host_ptr, tb->tc.ptr);
@@ -1450,8 +1454,11 @@ void lata_fam_invalidate_tb(CPUArchState *env, TranslationBlock *tb)
     cflags = tb_cflags(tb) & ~CF_INVALID;
     index = lata_fam_hash(tb->pc) & cache->mask;
     entry = &cache->entries[index];
-    if (entry->pc != tb->pc || entry->cs_base != tb->cs_base ||
-        entry->flags != tb->flags || entry->cflags != cflags) {
+    if (entry->pc != tb->pc ||
+        entry->cs_base != (tb->cs_base ^ LATA_FAM_CS_BASE_BIAS) ||
+        entry->flags_cflags !=
+            ((((uint64_t)cflags << 32) | tb->flags) ^
+             LATA_FAM_FLAGS_CFLAGS_BIAS)) {
         return;
     }
 
@@ -1575,6 +1582,8 @@ TranslationBlock *lata_fam_lookup_tb(CPUArchState *env, uint64_t pc,
     }
 
     cflags &= ~CF_INVALID;
+    uint64_t expected_flags_cflags =
+        (((uint64_t)cflags << 32) | flags) ^ LATA_FAM_FLAGS_CFLAGS_BIAS;
     index = lata_fam_hash(pc) & cache->mask;
     LataFAMEntry *entry = &cache->entries[index];
     uint32_t tb_cflags;
@@ -1584,8 +1593,9 @@ TranslationBlock *lata_fam_lookup_tb(CPUArchState *env, uint64_t pc,
     } else {
         tb = qatomic_load_acquire(&entry->tb);
     }
-    if (!tb || entry->pc != pc || entry->cs_base != cs_base ||
-        entry->flags != flags || entry->cflags != cflags ||
+    if (!tb || entry->pc != pc ||
+        entry->cs_base != (cs_base ^ LATA_FAM_CS_BASE_BIAS) ||
+        entry->flags_cflags != expected_flags_cflags ||
         tb->pc != pc || tb->cs_base != cs_base || tb->flags != flags) {
         return NULL;
     }
