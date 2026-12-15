@@ -1096,15 +1096,18 @@ static void fact_simd_fp(LataIR1Facts *fact, DisasContext *ir1)
     }
 
     fact_vec_def(fact, rd);
+    /*
+     * Many AdvSIMD data-processing instructions read the destination as an
+     * accumulator or bitwise operand (FMLA/FMLS/MLA/MLS/BSL/SLI/...).
+     * Conservatively mark rd as used: missing this lets a preceding scalar
+     * write defer clearing the upper lanes that this instruction still reads.
+     */
+    fact_vec_use(fact, rd);
     fact_vec_use(fact, rn);
     fact_vec_use(fact, rm);
 
     if ((insn & 0x1f000000) == 0x1f000000) {
         fact_vec_use(fact, ra);
-    }
-    if ((insn & 0xbf208c00) == 0x0e000000 &&
-        extract32(insn, 12, 1)) {
-        fact_vec_use(fact, rd);
     }
     if ((insn & 0xbf208c00) == 0x0e000000) {
         fact_helper_boundary(fact);
@@ -1478,6 +1481,9 @@ static void analyze_gpr_common(LataIR1Facts *fact, DisasContext *ir1)
         break;
     case AARCH64_A64_LD_single:
         fact_mem_single_addr(fact, &ir1->arg.f_ldst_single);
+        /* Loading an element into one lane preserves the other lanes. */
+        fact_vec_range_use(fact, ir1->arg.f_ldst_single.rt,
+                           ir1->arg.f_ldst_single.selem);
         fact_vec_range_def(fact, ir1->arg.f_ldst_single.rt,
                            ir1->arg.f_ldst_single.selem);
         break;

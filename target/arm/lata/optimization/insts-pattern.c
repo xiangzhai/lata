@@ -262,6 +262,8 @@ static void trans_CMPI_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
     bool zero_branch = imm == 0 && (b_type == B_EQ || b_type == B_NE);
     IR2_OPND nzcv_op2 = temp;
 
+    lata_vec_materialize_all_dirty();
+
     if (zero_branch) {
         IR2_OPND cmp_reg = reg_n;
 
@@ -298,8 +300,6 @@ static void trans_CMPI_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
             pattern_type(b_type, &temp_n, &temp, &label);
         }
     }
-
-    lata_vec_materialize_all_dirty();
 
     nzcv_calculate_if_live(s, temp_n, nzcv_op2, reg_n, sf, 0);
     pattern_goto_tb(s, 0, 4);
@@ -383,6 +383,8 @@ static void trans_CMPE_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
     if (imm)
         la_slli_d(temp, temp, imm);
 
+    lata_vec_materialize_all_dirty();
+
     if (sf)
     {
         pattern_type(b_type, &reg_n, &temp, &label);
@@ -396,7 +398,6 @@ static void trans_CMPE_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
         pattern_type(b_type, &temp_n, &temp, &label);
     }
 
-    lata_vec_materialize_all_dirty();
     nzcv_calculate_if_live(s, temp_n, temp, reg_n, sf, 0);
     pattern_goto_tb(s, 0, 4);
     la_label(label);
@@ -473,6 +474,8 @@ static void trans_CMPS_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
             break;
         }
 
+        lata_vec_materialize_all_dirty();
+
         if (sf)
         {
             pattern_type(b_type, &reg_n, &temp, &label);
@@ -485,7 +488,6 @@ static void trans_CMPS_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
             extend_w_operand(temp, temp, sign);
             pattern_type(b_type, &temp_n, &temp, &label);
         }
-        lata_vec_materialize_all_dirty();
         nzcv_calculate_if_live(s, temp_n, temp, reg_n, sf, 0);
         pattern_goto_tb(s, 0, 4);
         la_label(label);
@@ -493,6 +495,8 @@ static void trans_CMPS_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
     }
     else
     {
+        lata_vec_materialize_all_dirty();
+
         if (sf)
         {
             pattern_type(b_type, &reg_n, &reg_m, &label);
@@ -505,7 +509,6 @@ static void trans_CMPS_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_t
             extend_w_operand(temp, reg_m, sign);
             pattern_type(b_type, &temp_n, &temp, &label);
         }
-        lata_vec_materialize_all_dirty();
         nzcv_calculate_if_live(s, temp_n, reg_m, reg_n, sf, 0);
         pattern_goto_tb(s, 0, 4);
         la_label(label);

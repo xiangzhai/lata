@@ -15363,6 +15363,7 @@ static void handle_fcvt(DisasContext* s, int opcode, bool is_u, int size,
         }
     }
 
+    store_fpr_dst(rd, vreg_d);
     free_alloc_fpr(vreg_d);
     free_alloc_fpr(vreg_n);
 }
@@ -20068,7 +20069,7 @@ static void handle_2misc_pairwise(DisasContext* s, int opcode, bool u,
 
 static void handle_shll(DisasContext* s, bool is_q, int size, int rn, int rd)
 {
-    IR2_OPND vreg_d = alloc_fpr_src(rd);
+    IR2_OPND vreg_d = alloc_fpr_dst(rd);
     IR2_OPND vreg_n = alloc_fpr_src(rn);
     IR2_OPND vtemp = ra_alloc_ftemp();
     la_vandi_b(vtemp, vtemp, 0);
@@ -20105,6 +20106,7 @@ static void handle_shll(DisasContext* s, bool is_q, int size, int rn, int rd)
         }
     }
 
+    store_fpr_dst(rd, vreg_d);
     free_alloc_fpr(vreg_d);
     free_alloc_fpr(vreg_n);
     free_alloc_fpr(vtemp);
