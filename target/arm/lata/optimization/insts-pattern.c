@@ -234,11 +234,7 @@ static void clear_boundary_gprs(void)
     if (!clearGprHigh) {
         return;
     }
-    for (int i = 0; i < 32; ++i) {
-        if (arm_la_map[i] >= 0) {
-            clear_gpr_high_for_boundary(i);
-        }
-    }
+    clear_gpr_high_boundaries();
 }
 
 static void trans_CMPI_BCOND(DisasContext *s, uint32_t insn, dt_aarch64_insn b_type, int offset)

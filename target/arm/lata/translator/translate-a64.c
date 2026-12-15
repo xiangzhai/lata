@@ -255,11 +255,7 @@ static void lata_gen_exception_with_syndrome(DisasContext *s, uint32_t excp,
     IR2_OPND temp;
 
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
 
     temp = ra_alloc_itemp();
@@ -1766,11 +1762,7 @@ static bool trans_B(DisasContext* s)
 {
     arg_i* a = &(s->arg.f_i);
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
 
     lata_reset_btype(s);
@@ -1784,11 +1776,7 @@ static bool trans_BL(DisasContext* s)
 {
     arg_i* a = &(s->arg.f_i);
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
 
     IR2_OPND x30 = alloc_gpr_dst(30);
@@ -1806,11 +1794,7 @@ static bool trans_CBZ(DisasContext* s)
 {
     arg_cbz* a = &(s->arg.f_cbz);
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
 
     IR2_OPND reg_t = alloc_gpr_src_ro(a->rt);
@@ -1850,11 +1834,7 @@ static bool trans_TBZ(DisasContext* s)
 {
     arg_tbz* a = &(s->arg.f_tbz);
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
 
     IR2_OPND reg_t = alloc_gpr_src_ro(a->rt);
@@ -1884,11 +1864,7 @@ static bool trans_B_cond(DisasContext* s)
 {
     arg_B_cond* a = &(s->arg.f_decode_insn3211);
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
 
     lata_reset_btype(s);
@@ -1946,11 +1922,7 @@ static bool trans_BR(DisasContext* s)
 {
     arg_r* a = &(s->arg.f_r);
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
     lata_set_btype_for_br(s, a->rn);
     gen_goto_tb_indirect_boundary(s, a->rn, LATA_TU_BOUNDARY_BR);
@@ -1967,11 +1939,7 @@ static bool trans_BLR(DisasContext* s)
     IR2_OPND x30 = alloc_gpr_dst(30);
 
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
 
     if (a->rn != 30) {
@@ -1995,11 +1963,7 @@ static bool trans_RET(DisasContext* s)
 {
     arg_r* a = &(s->arg.f_r);
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
     /*
      * RET does not set PSTATE.BTYPE, and upstream QEMU clears it after the
@@ -3195,11 +3159,7 @@ static bool trans_SVC(DisasContext* s)
     lata_debug_note_tu_boundary(LATA_TU_BOUNDARY_SVC);
 
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
 
     /*
@@ -3243,11 +3203,7 @@ static bool trans_BRK(DisasContext* s)
 {
     arg_i* a = &(s->arg.f_i);
     if (clearGprHigh) {
-        for (int i = 0; i < 32; ++i) {
-            if (arm_la_map[i] >= 0) {
-                clear_gpr_high_for_boundary(i);
-            }
-        }
+        clear_gpr_high_boundaries();
     }
 
     IR2_OPND temp = ra_alloc_itemp();
@@ -4196,15 +4152,14 @@ static bool trans_STP(DisasContext* s)
     lata_clean_data_tbi(s, &reg_n, &reg_n, s->tbid);
 
     if (!a->w && offset) { // wback = false && offset!=0
-        la_addi_d(temp, reg_n, offset);
         switch (dbytes) {
             case 4:
-                la_st_w(reg_t, temp, 0);
-                la_st_w(reg_t2, temp, dbytes);
+                la_st_w(reg_t, reg_n, offset);
+                la_st_w(reg_t2, reg_n, offset + dbytes);
                 break;
             case 8:
-                la_st_d(reg_t, temp, 0);
-                la_st_d(reg_t2, temp, dbytes);
+                la_st_d(reg_t, reg_n, offset);
+                la_st_d(reg_t2, reg_n, offset + dbytes);
                 break;
             default:
                 lata_unallocated_encoding(s);
@@ -4274,20 +4229,28 @@ static bool trans_LDP(DisasContext* s)
     }
 
     if (!a->w && offset) { // wback = false && offset!=0
-        la_addi_d(temp, reg_n, offset);
+        bool base_alias = a->rn == a->rt || a->rn == a->rt2;
+        IR2_OPND address = reg_n;
+
+        /* A destination that is the base register must not overwrite the
+         * base before the second load; compute the address in a temp then. */
+        if (base_alias) {
+            address = addr_with_const_offset(reg_n, offset, temp);
+            offset = 0;
+        }
         switch (dbytes) {
             case 4:
                 if (a->sign) {
-                    la_ld_w(reg_t, temp, 0);
-                    la_ld_w(reg_t2, temp, dbytes);
+                    la_ld_w(reg_t, address, offset);
+                    la_ld_w(reg_t2, address, offset + dbytes);
                 } else {
-                    la_ld_wu(reg_t, temp, 0);
-                    la_ld_wu(reg_t2, temp, dbytes);
+                    la_ld_wu(reg_t, address, offset);
+                    la_ld_wu(reg_t2, address, offset + dbytes);
                 }
                 break;
             case 8:
-                la_ld_d(reg_t, temp, 0);
-                la_ld_d(reg_t2, temp, dbytes);
+                la_ld_d(reg_t, address, offset);
+                la_ld_d(reg_t2, address, offset + dbytes);
                 break;
             default:
                 lata_unallocated_encoding(s);
@@ -4395,19 +4358,18 @@ static bool trans_STP_v(DisasContext* s)
     lata_clean_data_tbi(s, &reg_n, &reg_n, s->tbid);
 
     if (!a->w && offset) { // wback = false && offset!=0
-        IR2_OPND addr = addr_with_const_offset(reg_n, offset, temp);
         switch (dbytes) {
             case 4:
-                fpu_store(vreg_t, addr, 0, 2, temp);
-                fpu_store(vreg_t2, addr, dbytes, 2, temp);
+                fpu_store(vreg_t, reg_n, offset, 2, temp);
+                fpu_store(vreg_t2, reg_n, offset + dbytes, 2, temp);
                 break;
             case 8:
-                fpu_store(vreg_t, addr, 0, 3, temp);
-                fpu_store(vreg_t2, addr, dbytes, 3, temp);
+                fpu_store(vreg_t, reg_n, offset, 3, temp);
+                fpu_store(vreg_t2, reg_n, offset + dbytes, 3, temp);
                 break;
             case 16:
-                vector_store(vreg_t, addr, 0, temp);
-                vector_store(vreg_t2, addr, dbytes, temp);
+                vector_store(vreg_t, reg_n, offset, temp);
+                vector_store(vreg_t2, reg_n, offset + dbytes, temp);
                 break;
             default:
                 lata_unallocated_encoding(s);
@@ -4476,21 +4438,27 @@ static bool trans_LDP_v(DisasContext* s)
     }
 
     if (!a->w && offset) { // wback = false && offset!=0
-        IR2_OPND addr = addr_with_const_offset(reg_n, offset, temp);
+        bool base_alias = a->rn == a->rt || a->rn == a->rt2;
+        IR2_OPND address = reg_n;
+
+        if (base_alias) {
+            address = addr_with_const_offset(reg_n, offset, temp);
+            offset = 0;
+        }
         switch (dbytes) {
             case 4:
-                high_clean_t = scalar_elem_load(vreg_t, addr, 0, 2, a->rt);
-                high_clean_t2 = scalar_elem_load(vreg_t2, addr, dbytes, 2,
-                                                 a->rt2);
+                high_clean_t = scalar_elem_load(vreg_t, address, offset, 2, a->rt);
+                high_clean_t2 = scalar_elem_load(vreg_t2, address, offset + dbytes,
+                                                2, a->rt2);
                 break;
             case 8:
-                high_clean_t = scalar_elem_load(vreg_t, addr, 0, 3, a->rt);
-                high_clean_t2 = scalar_elem_load(vreg_t2, addr, dbytes, 3,
-                                                 a->rt2);
+                high_clean_t = scalar_elem_load(vreg_t, address, offset, 3, a->rt);
+                high_clean_t2 = scalar_elem_load(vreg_t2, address, offset + dbytes,
+                                                3, a->rt2);
                 break;
             case 16:
-                vector_load(vreg_t, addr, 0, temp);
-                vector_load(vreg_t2, addr, dbytes, temp);
+                vector_load(vreg_t, address, offset, temp);
+                vector_load(vreg_t2, address, offset + dbytes, temp);
                 break;
             default:
                 lata_unallocated_encoding(s);
@@ -4576,18 +4544,20 @@ static bool trans_STGP(DisasContext* s)
 static void assist_trans_STR_i(DisasContext *s, IR2_OPND* reg_t,
                                IR2_OPND* reg_n, int64_t offset, uint64_t sz)
 {
-    IR2_OPND addr = *reg_n;
+    if (lata_trace_mem) {
+        IR2_OPND addr = *reg_n;
+        IR2_OPND scratch;
 
-    if (offset) {
-        addr = ra_alloc_itemp();
-        li_d(addr, offset);
-        la_add_d(addr, *reg_n, addr);
+        if (offset) {
+            scratch = ra_alloc_itemp();
+            addr = addr_with_const_offset(*reg_n, offset, scratch);
+        }
+        lata_gen_trace_mem_store(s, addr, 1u << sz, false);
+        if (offset) {
+            free_alloc_gpr(scratch);
+        }
     }
-    lata_gen_trace_mem_store(s, addr, 1u << sz, false);
     lata_store_gpr_by_size(reg_t, reg_n, offset, sz);
-    if (offset) {
-        free_alloc_gpr(addr);
-    }
 }
 
 static bool trans_STR_i(DisasContext* s)
@@ -22914,11 +22884,7 @@ bool tr_ir2_generate(struct TranslationBlock* tb)
         case DISAS_NEXT:
         case DISAS_TOO_MANY:
             if (clearGprHigh) {
-                for (int i = 0; i < 32; ++i) {
-                    if (arm_la_map[i] >= 0) {
-                        clear_gpr_high_for_boundary(i);
-                    }
-                }
+                clear_gpr_high_boundaries();
             }
             gen_goto_tb(pir1, 1, 4);
             break;

@@ -1352,12 +1352,24 @@ void lata_fam_clear_page(CPUArchState *env, uint64_t page_addr)
 {
     LataFAMCache *cache = env->lata_fam_cache;
     uint64_t page = page_addr & TARGET_PAGE_MASK;
+    uint32_t base, end;
 
     if (!cache) {
         return;
     }
 
-    for (uint32_t i = 0; i < cache->size; i++) {
+    /*
+     * lata_fam_hash() puts every PC on a page in one TARGET_PAGE_SIZE-entry
+     * contiguous block: the offset bits fill the low TARGET_PAGE_BITS of the
+     * index while the upper bits depend only on the page.  Clear that block
+     * instead of walking the whole 64K-entry cache for every flushed page.
+     */
+    base = lata_fam_hash(page) & ~(uint32_t)(TARGET_PAGE_SIZE - 1);
+    end = base + TARGET_PAGE_SIZE;
+    if (end > cache->size) {
+        end = cache->size;
+    }
+    for (uint32_t i = base; i < end; i++) {
         LataFAMEntry *entry = &cache->entries[i];
         TranslationBlock *tb = cache->fast_tbs ?
             qatomic_load_acquire(&cache->fast_tbs[i]) :
