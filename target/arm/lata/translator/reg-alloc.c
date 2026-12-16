@@ -271,10 +271,20 @@ IR2_OPND ra_alloc_itemp(void)
     IR2_OPND ir2_opnd;
     int itemp_num;
     const uint32_t full_mask = (1u << itemp_status_num) - 1;
+    int a0_slot = reg_itemp_reverse_map[la_a0];
+    uint32_t normal_mask = full_mask;
+
+    if (a0_slot >= 0 && a0_slot < itemp_status_num) {
+        normal_mask &= ~(1u << a0_slot);
+    }
 
     /* Cached GPR values hold itemp registers.  They are clean copies that
-     * already live in env, so unused ones can be evicted when the itemp pool
-     * runs dry instead of letting the cache starve instruction translation. */
+     * already live in env, so evict them before falling back to the reserved
+     * la_a0 slot.  Helpers use a0 for their first argument and may still need
+     * it after allocating this temporary. */
+    if ((lsenv->tr_data->itemp_status & normal_mask) == normal_mask) {
+        lata_gpr_cache_reclaim();
+    }
     if ((lsenv->tr_data->itemp_status & full_mask) == full_mask) {
         lata_gpr_cache_reclaim();
     }
