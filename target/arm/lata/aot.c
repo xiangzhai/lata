@@ -167,6 +167,7 @@ typedef struct LataAotSeg {
 static LataAotSeg *lata_aot_segs;
 static LataAotLib *lata_aot_libs;
 static bool lata_aot_ready;
+static bool lata_aot_cache_writable;
 static char *lata_aot_cache_dir_path;
 static uint64_t lata_aot_runtime_key;
 static uint64_t lata_aot_dynamic_tbs;
@@ -2014,7 +2015,7 @@ void lata_aot_on_exit(void)
         lata_aot_fork_child) {
         return;
     }
-    if (option_lata_aot_generate == 0 ||
+    if (!lata_aot_cache_writable || option_lata_aot_generate == 0 ||
         (option_lata_aot_generate < 0 && lata_aot_dynamic_tbs < 16)) {
         if (option_lata_aot_stats) {
             fprintf(stderr, "[LATA AOT] stats: dynamic_tbs=%" PRIu64
@@ -2058,6 +2059,12 @@ void lata_aot_init(void)
     lata_aot_runtime_key = lata_aot_compute_runtime_key();
     lata_aot_cache_dir_path = aot_cache_dir();
     g_mkdir_with_parents(lata_aot_cache_dir_path, 0700);
+    lata_aot_cache_writable =
+        access(lata_aot_cache_dir_path, W_OK | X_OK) == 0;
+    if (!lata_aot_cache_writable) {
+        aot_debug("aot: cache directory %s is not writable; skipping exit generation\n",
+                  lata_aot_cache_dir_path);
+    }
     lata_aot_ready = true;
     fprintf(stderr, "[LATA AOT] enabled (cache=%s)\n", lata_aot_cache_dir_path);
 }

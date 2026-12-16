@@ -23,6 +23,9 @@ AOT_TEST_RUNNER = QEMU="$(QEMU)" QEMU_OPTS="$(QEMU_OPTS)" sh $(AARCH64_SRC)/run-
 run-lata-aot: lata-aot
 	$(call quiet-command, $(AOT_TEST_RUNNER) double "$<", TEST, "lata-aot on $(TARGET_NAME)")
 
+run-lata-aot-unwritable: lata-aot
+	$(call quiet-command, $(AOT_TEST_RUNNER) unwritable "$<", TEST, "lata-aot-unwritable on $(TARGET_NAME)")
+
 run-lata-aot-mmap: lata-aot-mmap
 	$(call quiet-command, $(AOT_TEST_RUNNER) mmap "$<", TEST, "lata-aot-mmap on $(TARGET_NAME)")
 
@@ -65,7 +68,7 @@ run-lata-aot-forkexit: lata-forkexit
 run-lata-aot-exec: lata-exec
 	$(call quiet-command, AOT_EXPECT_OUT="lata-exec ok" $(AOT_TEST_RUNNER) double-ignore "$<", TEST, "lata-aot-exec on $(TARGET_NAME)")
 
-EXTRA_RUNS += run-lata-aot-auto run-lata-aot-compat run-lata-aot-concurrent run-lata-aot-bti run-lata-aot-tu run-lata-aot-tu-overlap run-lata-aot-tu-large run-lata-aot-concurrency run-lata-aot-forkexit run-lata-aot-exec
+EXTRA_RUNS += run-lata-aot-auto run-lata-aot-unwritable run-lata-aot-compat run-lata-aot-concurrent run-lata-aot-bti run-lata-aot-tu run-lata-aot-tu-overlap run-lata-aot-tu-large run-lata-aot-concurrency run-lata-aot-forkexit run-lata-aot-exec
 
 lata-forkexit: CFLAGS+=-pthread
 lata-forkexit: LDFLAGS+=-pthread

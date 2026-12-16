@@ -167,6 +167,26 @@ auto)
     fi
     diff -u "$tmp/noopt.out" "$tmp/off.out"
     ;;
+unwritable)
+    run_noopt "$tmp/noopt.out" "$tmp/noopt.err"
+    blocker="$tmp/not-a-dir"
+    printf x > "$blocker"
+    cache="$blocker/aot"
+    env -u LATA_AOT_LOAD -u LATA_AOT_TEST_LOAD_MARKER \
+        LATA_AOT=1 LATA_AOT_DIR="$cache" LATA_AOT_GENERATE=1 \
+        LATA_AOT_DEBUG=1 LATA_AOT_STATS=1 \
+        $QEMU $QEMU_OPTS "$testbin" >"$tmp/unwritable.out" 2>"$tmp/unwritable.err"
+    expect_in "$tmp/unwritable.err" "[LATA AOT] enabled"
+    expect_in "$tmp/unwritable.err" "cache directory $cache is not writable"
+    if grep -Fq "[LATA AOT] stats: dynamic_tbs=" "$tmp/unwritable.err"; then
+        :
+    else
+        echo "FAIL: missing AOT stats for unwritable cache" >&2
+        return 1
+    fi
+    test ! -e "$cache"
+    diff -u "$tmp/noopt.out" "$tmp/unwritable.out"
+    ;;
 mmap)
     run_noopt "$tmp/noopt.out" "$tmp/noopt.err" 0
     run_gen "$tmp/gen.out" "$tmp/gen.err" "$cache" 0
