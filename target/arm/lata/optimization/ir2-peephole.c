@@ -391,9 +391,6 @@ static void opcode_boundary_init(void)
         if (unknown) {
             flags |= LATA_OPB_UNKNOWN;
         }
-        if (control || memory || side_effect || unknown) {
-            flags |= LATA_OPB_WINDOW;
-        }
         opcode_boundary_flags[i] = flags;
     }
 
@@ -811,7 +808,17 @@ static bool is_self_high_clear(IR2_INST *ir2)
 
 static bool is_self_addr_wrap(IR2_INST *ir2)
 {
-    return ir2_opcode(ir2) == LISA_BSTRPICK_D && is_self_bstrpick(ir2, 47, 0);
+    if (ir2_opcode(ir2) != LISA_BSTRPICK_D ||
+        !ir2_is_same_ireg(&ir2->_opnd[0], &ir2->_opnd[1]) ||
+        !ir2_imm_is(ir2, 3, 0)) {
+        return false;
+    }
+
+    int msb = ir2_opnd_imm(&ir2->_opnd[2]);
+
+    /* Address-confinement masks are narrower than 32 bits; the 31..0
+     * high-clear form is handled by the high_clear passes. */
+    return msb >= 32 && msb < 63;
 }
 
 static bool same_high_clear(IR2_INST *a, IR2_INST *b)
@@ -824,7 +831,8 @@ static bool same_high_clear(IR2_INST *a, IR2_INST *b)
 static bool same_addr_wrap(IR2_INST *a, IR2_INST *b)
 {
     return is_self_addr_wrap(a) && is_self_addr_wrap(b) &&
-           ir2_opnd_cmp(&a->_opnd[0], &b->_opnd[0]);
+           ir2_opnd_cmp(&a->_opnd[0], &b->_opnd[0]) &&
+           ir2_opnd_cmp(&a->_opnd[2], &b->_opnd[2]);
 }
 
 static bool is_self_addi_d(IR2_INST *ir2)
@@ -916,6 +924,61 @@ static LataPeepholePassResult pass_small_window(IR2_INST *ir2)
         if ((access->gpr_use | access->gpr_def) & (1u << reg)) {
             return LATA_PASS_NO_CHANGE;
         }
+    }
+    return LATA_PASS_NO_CHANGE;
+}
+
+/*
+ * Track the last self address-confinement BSTRPICK per host register across a
+ * straight-line IR2 region.  Memory operations and reads do not change the
+ * masked value, so repeated confinement masks on the same base register can
+ * be dropped even though individual accesses are separated by loads/stores.
+ * Any definition of the register or a control/unknown side-effect boundary
+ * invalidates the tracked mask.
+ */
+static __thread int32_t tracked_addr_mask[32];
+
+static void reset_tracked_addr_masks(void)
+{
+    memset(tracked_addr_mask, 0, sizeof(tracked_addr_mask));
+}
+
+static LataPeepholePassResult pass_tracked_addr_mask(IR2_INST *ir2)
+{
+    int reg = ir2_opnd_base_reg_num(&ir2->_opnd[0]);
+
+    if (is_self_addr_wrap(ir2)) {
+        int32_t key = ir2_opnd_imm(&ir2->_opnd[2]) + 1;
+
+        if (reg >= 0 && reg < 32 && reg != la_zero &&
+            tracked_addr_mask[reg] == key) {
+            if (!ir2_is_protected_raw_branch_target(ir2)) {
+                remove_ir2(ir2, LATA_PH_REMOVE_ADDR_WRAP);
+                stats_record(LATA_PH_WINDOW_FOLD);
+                return LATA_PASS_CONTINUE_NEXT;
+            }
+        }
+        if (reg >= 0 && reg < 32) {
+            tracked_addr_mask[reg] = key;
+        }
+        return LATA_PASS_NO_CHANGE;
+    }
+
+    const LataIR2RegAccess *access = ir2_get_access(ir2);
+
+    if (access->control_boundary || access->unknown_boundary ||
+        (access->may_have_side_effects && !access->memory_boundary)) {
+        reset_tracked_addr_masks();
+        return LATA_PASS_NO_CHANGE;
+    }
+
+    uint32_t defs = access->gpr_def;
+
+    while (defs) {
+        int n = __builtin_ctz(defs);
+
+        tracked_addr_mask[n] = 0;
+        defs &= defs - 1;
     }
     return LATA_PASS_NO_CHANGE;
 }
@@ -1135,11 +1198,20 @@ void lata_ir2_peephole_run(void)
     peephole_stats.runs++;
 
     access_cache_begin(lsenv->tr_data->ir2_inst_num_current);
+    reset_tracked_addr_masks();
 
     ir2 = lsenv->tr_data->first_ir2;
     while (ir2) {
         IR2_INST *next = peephole_next(ir2);
-        LataPeepholePassResult result = run_combined_pass(ir2);
+        LataPeepholePassResult result = pass_tracked_addr_mask(ir2);
+
+        if (result == LATA_PASS_CONTINUE_NEXT) {
+            ir2 = next;
+            continue;
+        }
+        if (result == LATA_PASS_NO_CHANGE) {
+            result = run_combined_pass(ir2);
+        }
 
         if (result == LATA_PASS_RESCAN_CURRENT) {
             continue;

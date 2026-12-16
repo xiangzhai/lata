@@ -741,6 +741,23 @@ _start:
         b.eq    pass
         b       fail
 """,
+    "peephole_addr_wrap_cross_memory": r"""
+        .text
+        .global _start
+_start:
+        sub     sp, sp, #64
+        add     x22, sp, xzr
+        mov     x19, #5
+        str     x19, [x22, #8]
+        ldr     x20, [x22, #8]
+        ldr     x21, [x22, #8]
+        str     x21, [x22, #16]
+        ldr     x23, [x22, #16]
+        add     x0, x20, x23
+        cmp     x0, #10
+        b.eq    pass
+        b       fail
+""",
 }
 
 
@@ -754,6 +771,9 @@ TEST_REQUIRED_OUTPUT = {
     ],
     "peephole_small_window": [
         "window=",
+    ],
+    "peephole_addr_wrap_cross_memory": [
+        "addr_wrap=",
     ],
 }
 

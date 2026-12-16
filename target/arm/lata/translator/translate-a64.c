@@ -228,14 +228,27 @@ void lata_gen_a64_update_pc(DisasContext* s, target_long diff)
  * gen_tb_start(): load the exit-request word and leave through the normal
  * epilogue so the C loop can handle the request.
  */
-static void lata_gen_tb_exit_request_check(TranslationBlock *tb)
+static void lata_gen_tb_exit_request_check(TranslationBlock *tb,
+                                            IR2_OPND *slow_exit)
 {
-    IR2_OPND no_exit = ir2_opnd_new_type(IR2_OPND_LABEL);
+    *slow_exit = ir2_opnd_new_type(IR2_OPND_LABEL);
+
+    la_ld_w(t0_ir2_opnd, env_ir2_opnd, env_offset_exit_request());
+    /*
+     * Keep the common path a fall-through: exit requests are rare, so place
+     * the cold PC-store/exit sequence out of line at the end of the TB.  This
+     * also makes the forward conditional branch not taken in the common case.
+     */
+    la_blt(t0_ir2_opnd, zero_ir2_opnd, *slow_exit);
+}
+
+static void lata_gen_tb_exit_request_slow_path(TranslationBlock *tb,
+                                               IR2_OPND slow_exit)
+{
     IR2_OPND ir2_opnd_addr;
     int64_t curr_ins_pos, exit_offset;
 
-    la_ld_w(t0_ir2_opnd, env_ir2_opnd, env_offset_exit_request());
-    la_bge(t0_ir2_opnd, zero_ir2_opnd, no_exit);
+    la_label(slow_exit);
 
     /* The request will be handled in C, which needs the current guest PC. */
     lata_gen_a64_update_pc_value(tb->pc);
@@ -245,8 +258,6 @@ static void lata_gen_tb_exit_request_check(TranslationBlock *tb)
     exit_offset = context_switch_native_to_bt_ret_0 - curr_ins_pos;
     ir2_opnd_build(&ir2_opnd_addr, IR2_OPND_IMM, exit_offset >> 2);
     la_b(ir2_opnd_addr);
-
-    la_label(no_exit);
 }
 
 static void lata_gen_exception_with_syndrome(DisasContext *s, uint32_t excp,
@@ -1117,8 +1128,9 @@ static void lata_emit_fam_keyed_lookup(DisasContext *s, IR2_OPND target_pc,
     } else {
         la_ld_w(scratch, env_ir2_opnd,
                 env_offset_cpu_state(offsetof(CPUState, cflags_next_tb)));
-        li_d(entry, -1);
-        la_bne(scratch, entry, unsupported_miss);
+        /* cflags_next_tb is -1 (negative) in the normal chaining case; any
+         * real cflags request is a small non-negative value. */
+        la_bge(scratch, zero_ir2_opnd, unsupported_miss);
 
         la_ld_d(cache, env_ir2_opnd, env_offset(lata_fam_cache));
         la_beqz(cache, empty_miss);
@@ -1222,8 +1234,9 @@ static void lata_emit_fam_fast_lookup(DisasContext *s, IR2_OPND target_pc,
     } else {
         la_ld_w(scratch, env_ir2_opnd,
                 env_offset_cpu_state(offsetof(CPUState, cflags_next_tb)));
-        li_d(entry, -1);
-        la_bne(scratch, entry, unsupported_miss);
+        /* cflags_next_tb is -1 (negative) in the normal chaining case; any
+         * real cflags request is a small non-negative value. */
+        la_bge(scratch, zero_ir2_opnd, unsupported_miss);
 
         la_ld_d(entry, env_ir2_opnd, env_offset(lata_fam_cache));
         la_beqz(entry, empty_miss);
@@ -1629,25 +1642,6 @@ static void gen_sub_CC(IR2_OPND* src1, IR2_OPND* src2, int sf)
         la_x86adc_w(*src1, temp);
         free_alloc_gpr(temp);
     }
-}
-
-/*
- * AArch64 logical instructions that set flags (ANDS/BICS/TST) update N and
- * Z from the result and clear both C and V.  The x86-style flag helper has
- * the same NZ semantics, but make the CV state explicit so stale carry from
- * an earlier arithmetic instruction cannot leak into later CSV/CSINC users.
- */
-static void lata_logical_flags_set_carry(void)
-{
-    IR2_OPND flags = ra_alloc_itemp();
-    IR2_OPND bit = ra_alloc_itemp();
-
-    la_armmfflag(flags, 0x39);
-    la_lu12i_w(bit, 0x30000); /* NZCV.C | NZCV.V */
-    la_andn(flags, flags, bit);
-    la_armmtflag(flags, 0x39);
-    free_alloc_gpr(flags);
-    free_alloc_gpr(bit);
 }
 
 static void gen_add(IR2_OPND* dst, IR2_OPND* src1, IR2_OPND* src2, int sf)
@@ -3378,7 +3372,7 @@ static void lata_load_exclusive(DisasContext* s, int rt, int rt2, int rn,
     int size, bool is_pair)
 {
     s->is_ldex = true;
-    IR2_OPND reg_n = alloc_gpr_src_sp(rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(rn);
     IR2_OPND reg_t = alloc_gpr_dst(rt);
     IR2_OPND reg_t2;
 
@@ -3483,7 +3477,7 @@ static void lata_store_exclusive(DisasContext* s, int rs, int rt, int rt2,
     assert(!(rs == rn && rn != 31));
 
     IR2_OPND reg_s = alloc_gpr_dst(rs);
-    IR2_OPND reg_n = alloc_gpr_src_sp(rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(rn);
     IR2_OPND reg_t = alloc_gpr_src(rt);
     IR2_OPND reg_t2;
 
@@ -3678,7 +3672,7 @@ static bool trans_STLR(DisasContext* s)
         gen_check_sp_alignment(s);
     }
     lata_gen_mb();
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND reg_t = alloc_gpr_src(a->rt);
 
     lata_clean_data_tbi(s, &reg_n, &reg_n, s->tbid);
@@ -3736,7 +3730,7 @@ static bool trans_LDAR(DisasContext* s)
 {
     arg_stlr* a = &(s->arg.f_stlr);
     IR2_OPND reg_t = alloc_gpr_dst(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
 
     if (clearGprHigh && arm_la_map[a->rn] >= 0) { /* all reg_n is 64-bit size*/
         clear_gpr_high(a->rn);
@@ -3808,7 +3802,7 @@ static bool trans_CASP(DisasContext* s)
         return true;
     }
 
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND cmp_lo_in = alloc_gpr_src(a->rs);
 
     lata_clean_data_tbi(s, &reg_n, &reg_n, s->tbid);
@@ -3941,7 +3935,7 @@ static bool trans_CAS(DisasContext* s)
     }
     IR2_OPND reg_s = alloc_gpr_src(a->rs);
     IR2_OPND reg_t = alloc_gpr_src(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND src = ra_alloc_itemp();
     IR2_OPND dest = ra_alloc_itemp();
     IR2_OPND label_exit = ir2_opnd_new_type(IR2_OPND_LABEL);
@@ -4155,7 +4149,8 @@ static bool trans_STP(DisasContext* s)
         return true;
     }
 
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = a->w ? alloc_gpr_src_sp(a->rn) :
+                           alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND reg_t = alloc_gpr_src(a->rt);
     IR2_OPND reg_t2 = alloc_gpr_src(a->rt2);
     IR2_OPND temp = ra_alloc_itemp();
@@ -4240,7 +4235,8 @@ static bool trans_LDP(DisasContext* s)
         return true;
     }
 
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = a->w ? alloc_gpr_src_sp(a->rn) :
+                           alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND reg_t = alloc_gpr_dst(a->rt);
     IR2_OPND reg_t2 = alloc_gpr_dst(a->rt2);
     IR2_OPND temp = ra_alloc_itemp();
@@ -4369,7 +4365,8 @@ static bool trans_STP_v(DisasContext* s)
 
     /* TODO: CheckFPAdvSIMDEnabled64(s) */
 
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = a->w ? alloc_gpr_src_sp(a->rn) :
+                           alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND vreg_t = alloc_fpr_src(a->rt);
     IR2_OPND vreg_t2 = alloc_fpr_src(a->rt2);
     IR2_OPND temp = ra_alloc_itemp();
@@ -4449,7 +4446,8 @@ static bool trans_LDP_v(DisasContext* s)
     int dbytes = (8 << a->sz) / 8; // dbytes = datasize / 8;
     /* TODO: CheckFPAdvSIMDEnabled64(s) */
 
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = a->w ? alloc_gpr_src_sp(a->rn) :
+                           alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND vreg_t = alloc_fpr_dst(a->rt);
     IR2_OPND vreg_t2 = alloc_fpr_dst(a->rt2);
     IR2_OPND temp = ra_alloc_itemp();
@@ -4600,7 +4598,8 @@ static bool trans_STR_i(DisasContext* s)
         return true;
     }
 
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = a->w ? alloc_gpr_src_sp(a->rn) :
+                           alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND reg_t = alloc_gpr_src(a->rt);
 
     /*  # STR (immediate)
@@ -4682,7 +4681,8 @@ static bool trans_LDR_i(DisasContext* s)
         return true;
     }
 
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = a->w ? alloc_gpr_src_sp(a->rn) :
+                           alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND reg_t = alloc_gpr_dst(a->rt);
 
     lata_clean_data_tbi(s, &reg_n, &reg_n, s->tbid);
@@ -4794,7 +4794,8 @@ static bool trans_STR_v_i(DisasContext* s)
     arg_ldst_imm* a = &(s->arg.f_ldst_imm);
     int64_t offset = a->imm;
 
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = a->w ? alloc_gpr_src_sp(a->rn) :
+                           alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND vreg_t = alloc_fpr_src(a->rt);
 
     if (clearGprHigh && arm_la_map[a->rn] >= 0) { /* all reg_n is 64-bit size*/
@@ -4873,7 +4874,8 @@ static bool trans_LDR_v_i(DisasContext* s)
     int64_t offset = a->imm;
     bool high_clean = true;
 
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = a->w ? alloc_gpr_src_sp(a->rn) :
+                           alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND vreg_t = alloc_fpr_dst(a->rt);
 
     lata_clean_data_tbi(s, &reg_n, &reg_n, s->tbid);
@@ -4926,7 +4928,7 @@ static bool trans_LDR(DisasContext* s)
 {
     arg_ldst* a = &(s->arg.f_ldst);
     IR2_OPND reg_t = alloc_gpr_dst(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND reg_m = alloc_gpr_src_ro(a->rm);
     IR2_OPND temp = ra_alloc_itemp();
 
@@ -5092,7 +5094,7 @@ static bool trans_STR(DisasContext* s)
 {
     arg_ldst* a = &(s->arg.f_ldst);
     IR2_OPND reg_t = alloc_gpr_src(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND reg_m = alloc_gpr_src_ro(a->rm);
     IR2_OPND temp = ra_alloc_itemp();
     int extsize = extract32(a->opt, 0, 2);
@@ -5225,7 +5227,7 @@ static bool trans_LDR_v(DisasContext* s)
 {
     arg_ldst* a = &(s->arg.f_ldst);
     IR2_OPND vreg_t = alloc_fpr_dst(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND reg_m = alloc_gpr_src_ro(a->rm);
     IR2_OPND temp = ra_alloc_itemp();
     bool high_clean = true;
@@ -5342,7 +5344,7 @@ static bool trans_STR_v(DisasContext* s)
 {
     arg_ldst* a = &(s->arg.f_ldst);
     IR2_OPND vreg_t = alloc_fpr_src(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND reg_m = alloc_gpr_src_ro(a->rm);
     IR2_OPND temp = ra_alloc_itemp();
     IR2_OPND temp1 = ra_alloc_itemp();
@@ -5589,7 +5591,7 @@ static bool do_lse_atomic(DisasContext* s, LATALseAtomicOp op)
     bool amo_dst_alias = (a->rt != 31 && a->rt == a->rn);
     IR2_OPND reg_t = (a->rt == 31 || amo_dst_alias)
         ? ra_alloc_itemp() : alloc_gpr_dst(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
     IR2_OPND src = ra_alloc_itemp();
 
     lata_clean_data_tbi(s, &reg_n, &reg_n, s->tbid);
@@ -5700,7 +5702,7 @@ static bool trans_LDAPR(DisasContext* s)
 {
     arg_decode_insn3227* a = &(s->arg.f_decode_insn3227);
     IR2_OPND reg_t = alloc_gpr_dst(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
 
     if (!dc_isar_feature(aa64_atomics, s) || !dc_isar_feature(aa64_rcpc_8_3, s)) {
         return false;
@@ -5748,7 +5750,7 @@ static bool trans_LDAPR_i(DisasContext* s)
     arg_ldapr_stlr_i* a = &(s->arg.f_ldapr_stlr_i);
     bool iss_sf = ldst_iss_sf(a->sz, a->sign, a->ext);
     IR2_OPND reg_t = alloc_gpr_dst(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
 
     if (!dc_isar_feature(aa64_rcpc_8_4, s)) {
         return false;
@@ -5776,7 +5778,7 @@ static bool trans_STLR_i(DisasContext* s)
 {
     arg_ldapr_stlr_i* a = &(s->arg.f_ldapr_stlr_i);
     IR2_OPND reg_t = alloc_gpr_src(a->rt);
-    IR2_OPND reg_n = alloc_gpr_src_sp(a->rn);
+    IR2_OPND reg_n = alloc_gpr_src_sp_ro(a->rn);
 
     if (!dc_isar_feature(aa64_rcpc_8_4, s)) {
         return false;
@@ -6410,7 +6412,9 @@ static bool trans_ADDS_i(DisasContext* s)
     }
 
     gen_add_CC(&reg_n, &temp, a->sf);
-    gen_add(&reg_d, &reg_n, &temp, a->sf);
+    if (a->rd != 31) {
+        gen_add(&reg_d, &reg_n, &temp, a->sf);
+    }
 
     store_gpr_dst_reg_width(a->rd, reg_d, a->sf);
     free_alloc_gpr(reg_d);
@@ -6445,7 +6449,9 @@ static bool trans_SUBS_i(DisasContext* s)
     }
 
     gen_sub_CC(&reg_n, &temp, a->sf);
-    gen_sub(&reg_d, &reg_n, &temp, a->sf);
+    if (a->rd != 31) {
+        gen_sub(&reg_d, &reg_n, &temp, a->sf);
+    }
 
     store_gpr_dst_reg_width(a->rd, reg_d, a->sf);
     free_alloc_gpr(reg_d);
@@ -6690,14 +6696,15 @@ static bool trans_ANDS_i(DisasContext* s)
     }
 
     li_d(temp, imm);
-    la_and(reg_d, reg_n, temp);
+    if (a->rd != 31) {
+        la_and(reg_d, reg_n, temp);
+    }
     la_mov64(flag_base, reg_n);
     if (!a->sf) {
         la_x86and_w(flag_base, temp);
     } else {
         la_x86and_d(flag_base, temp);
     }
-    lata_logical_flags_set_carry();
 
     store_gpr_dst_reg_width(a->rd, reg_d, a->sf);
     free_alloc_gpr(reg_n);
@@ -7108,10 +7115,12 @@ static void disas_logic_reg(DisasContext* s, uint32_t insn)
         // IR2_OPND reg_d = alloc_gpr_dst(rd);
         // IR2_OPND reg_m = alloc_gpr_src(rm);
 
-        if (invert) {
-            la_orn(reg_d, zero_ir2_opnd, reg_m);
-        } else {
-            la_or(reg_d, zero_ir2_opnd, reg_m);
+        if (rd != 31) {
+            if (invert) {
+                la_orn(reg_d, zero_ir2_opnd, reg_m);
+            } else {
+                la_or(reg_d, zero_ir2_opnd, reg_m);
+            }
         }
 
         store_gpr_dst_reg_width(rd, reg_d, sf);
@@ -7150,19 +7159,18 @@ static void disas_logic_reg(DisasContext* s, uint32_t insn)
                     } else {
                         la_x86and_w(flag_base, temp);
                     }
-                    lata_logical_flags_set_carry();
                 }
-                la_and(reg_d, reg_n, temp);
+                if (rd != 31) la_and(reg_d, reg_n, temp);
                 break;
             case 1: /* ORR */
-                la_or(reg_d, reg_n, temp);
+                if (rd != 31) la_or(reg_d, reg_n, temp);
                 break;
             case 2: /* EOR */
-                la_xor(reg_d, reg_n, temp);
+                if (rd != 31) la_xor(reg_d, reg_n, temp);
                 break;
             case 4: /* BIC */
             case 7: /* BICS */
-                la_andn(reg_d, reg_n, temp);
+                if (rd != 31) la_andn(reg_d, reg_n, temp);
                 if (opc == 3) {
                     la_nor(temp, zero_ir2_opnd, temp);
                     if (sf) {
@@ -7170,15 +7178,14 @@ static void disas_logic_reg(DisasContext* s, uint32_t insn)
                     } else {
                         la_x86and_w(flag_base, temp);
                     }
-                    lata_logical_flags_set_carry();
                 }
                 break;
             case 5: /* ORN */
-                la_orn(reg_d, reg_n, temp);
+                if (rd != 31) la_orn(reg_d, reg_n, temp);
                 break;
             case 6: /* EON */
                 la_nor(temp, zero_ir2_opnd, temp);
-                la_xor(reg_d, reg_n, temp);
+                if (rd != 31) la_xor(reg_d, reg_n, temp);
                 break;
             default:
                 assert(FALSE);
@@ -7194,15 +7201,14 @@ static void disas_logic_reg(DisasContext* s, uint32_t insn)
                     } else {
                         la_x86and_w(flag_base, reg_m);
                     }
-                    lata_logical_flags_set_carry();
                 }
-                la_and(reg_d, reg_n, reg_m);
+                if (rd != 31) la_and(reg_d, reg_n, reg_m);
                 break;
             case 1: /* ORR */
-                la_or(reg_d, reg_n, reg_m);
+                if (rd != 31) la_or(reg_d, reg_n, reg_m);
                 break;
             case 2: /* EOR */
-                la_xor(reg_d, reg_n, reg_m);
+                if (rd != 31) la_xor(reg_d, reg_n, reg_m);
                 break;
             case 4: /* BIC */
             case 7: /* BICS */
@@ -7213,16 +7219,15 @@ static void disas_logic_reg(DisasContext* s, uint32_t insn)
                     } else {
                         la_x86and_w(flag_base, temp);
                     }
-                    lata_logical_flags_set_carry();
                 }
-                la_andn(reg_d, reg_n, reg_m);
+                if (rd != 31) la_andn(reg_d, reg_n, reg_m);
                 break;
             case 5: /* ORN */
-                la_orn(reg_d, reg_n, reg_m);
+                if (rd != 31) la_orn(reg_d, reg_n, reg_m);
                 break;
             case 6: /* EON */
                 la_nor(temp, zero_ir2_opnd, reg_m);
-                la_xor(reg_d, reg_n, temp);
+                if (rd != 31) la_xor(reg_d, reg_n, temp);
                 break;
             default:
                 assert(FALSE);
@@ -7250,6 +7255,9 @@ static void gen_add_sub_reg_result(bool setflags, bool sub_op, bool sf,
         }
     }
 
+    if (ir2_opnd_base_reg_num(reg_d) == 0) {
+        return;
+    }
     if (sub_op) {
         gen_sub(reg_d, reg_n, temp, sf);
     } else {
@@ -7357,7 +7365,7 @@ static void disas_add_sub_ext_reg(DisasContext* s, uint32_t insn)
 
     if ((rd != 31 || !setflags) && arm_la_map[rd] >= 0 && clearGprHigh) {
         set_w_write_flag(rd, sf);
-    } else {
+    } else if (!(rd == 31 && setflags)) {
         if (!sf) {
             la_bstrpick_d(reg_d, reg_d, 31, 0);
         }
@@ -22477,6 +22485,9 @@ DisasContext* get_ir1_list(CPUState* cpu, TranslationBlock* tb, vaddr pc, int ma
         } else {
             *pir1 = init_ctx;
             pir1->base = db;
+            /* PSTATE.BTYPE only applies to the first instruction of the TB;
+             * subsequent instructions must not emit another reset store. */
+            pir1->btype = 0;
         }
         tcg_debug_assert(db->is_jmp == DISAS_NEXT); /* no early exit */
 
@@ -22795,8 +22806,12 @@ bool tr_ir2_generate(struct TranslationBlock* tb)
     lata_df_begin_translate(tb);
     lata_vec_dirty_reset();
 
+    bool has_exit_request_slow = false;
+    IR2_OPND exit_request_slow;
+
     if (!(tb->cflags & CF_NOIRQ)) {
-        lata_gen_tb_exit_request_check(tb);
+        lata_gen_tb_exit_request_check(tb, &exit_request_slow);
+        has_exit_request_slow = true;
     }
 
     for (i = 0; i < ir1_nr; ++i) {
@@ -22925,6 +22940,16 @@ bool tr_ir2_generate(struct TranslationBlock* tb)
 #ifdef CONFIG_LATA_TU
     gen_tu_unlink_stubs(tb);
 #endif
+
+    if (has_exit_request_slow) {
+        IR2_OPND after_slow = ir2_opnd_new_type(IR2_OPND_LABEL);
+
+        /* Defensive: the main path always terminates, but never let an
+         * unexpected fallthrough run the cold exit block. */
+        la_b(after_slow);
+        lata_gen_tb_exit_request_slow_path(tb, exit_request_slow);
+        la_label(after_slow);
+    }
 
     lata_df_end_translate();
     return true;
