@@ -672,6 +672,16 @@ MMUAccessType adjust_signal_pc(uintptr_t *pc, bool is_write);
 bool handle_sigsegv_accerr_write(CPUState *cpu, sigset_t *old_set,
                                  uintptr_t host_pc, abi_ptr guest_addr);
 
+#if defined(CONFIG_LATA) && defined(CONFIG_USER_ONLY)
+/**
+ * Try to handle a guest store into a write-protected code page by
+ * emulating the single host store and invalidating only the overlapping TBs.
+ * Returns true when handled (the signal PC is advanced past the store).
+ */
+bool lata_emulate_protected_store(CPUState *cpu, void *sigcontext,
+                                  abi_ptr guest_addr);
+#endif
+
 /**
  * cpu_loop_exit_sigsegv:
  * @cpu: the cpu context

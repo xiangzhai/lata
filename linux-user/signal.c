@@ -829,9 +829,16 @@ static void host_signal_handler(int host_sig, siginfo_t *info, void *puc)
 
             if (info->si_code == SEGV_ACCERR && h2g_valid(host_addr)) {
                 /* If this was a write to a TB protected page, restart. */
-                if (is_write &&
-                    handle_sigsegv_accerr_write(cpu, sigmask, pc, guest_addr)) {
-                    return;
+                if (is_write) {
+#if defined(CONFIG_LATA) && defined(CONFIG_USER_ONLY)
+                    if (lata_emulate_protected_store(cpu, puc, guest_addr)) {
+                        return;
+                    }
+#endif
+                    if (handle_sigsegv_accerr_write(cpu, sigmask, pc,
+                                                    guest_addr)) {
+                        return;
+                    }
                 }
 
                 /*

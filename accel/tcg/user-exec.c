@@ -30,6 +30,12 @@
 #include "trace/trace-root.h"
 #include "tcg/tcg-ldst.h"
 #include "internal.h"
+#if defined(CONFIG_LATA) && defined(CONFIG_USER_ONLY) && defined(__loongarch__)
+#include <sys/ucontext.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#endif
 
 __thread uintptr_t helper_retaddr;
 
@@ -768,6 +774,231 @@ int page_unprotect(target_ulong address, uintptr_t pc)
     /* If current TB was invalidated return to main loop */
     return current_tb_invalidated ? 2 : 1;
 }
+
+#if defined(CONFIG_LATA) && defined(CONFIG_USER_ONLY) && defined(__loongarch__)
+static int lata_self_mem_fd = -1;
+static pid_t lata_self_mem_pid;
+
+static int lata_self_mem_fd_get(void)
+{
+    pid_t pid = getpid();
+    int fd = qatomic_read(&lata_self_mem_fd);
+
+    if (fd >= 0 && qatomic_read(&lata_self_mem_pid) == pid) {
+        return fd;
+    }
+    fd = open("/proc/self/mem", O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        return -1;
+    }
+    /* A racing thread may have opened one too; leaking that rare extra fd is
+     * safer than closing a descriptor another thread could just have used. */
+    qatomic_xchg(&lata_self_mem_fd, fd);
+    qatomic_set(&lata_self_mem_pid, pid);
+    return fd;
+}
+
+#define LATA_SCTX_FPU_MAGIC  UINT32_C(0x46505501)
+#define LATA_SCTX_LSX_MAGIC  UINT32_C(0x53580001)
+#define LATA_SCTX_LASX_MAGIC UINT32_C(0x41535801)
+
+struct lata_sctx_info {
+    uint32_t magic;
+    uint32_t size;
+    uint64_t padding;
+};
+
+static bool lata_get_fpr_pair(ucontext_t *uc, unsigned reg, uint64_t value[2])
+{
+    if (reg >= 32 || !(uc->uc_mcontext.__flags & 1)) {
+        return false;
+    }
+
+    const uint8_t *cursor = (const uint8_t *) uc->uc_mcontext.__extcontext;
+    for (unsigned n = 0; n < 16; n++) {
+        const struct lata_sctx_info *info =
+            (const struct lata_sctx_info *) cursor;
+
+        if (info->magic == 0) {
+            return false;
+        }
+        if (info->size < sizeof(*info) || info->size > 65536) {
+            return false;
+        }
+        const uint64_t *regs = (const uint64_t *) (cursor + sizeof(*info));
+        if (info->magic == LATA_SCTX_LASX_MAGIC) {
+            value[0] = regs[reg * 4];
+            value[1] = regs[reg * 4 + 1];
+            return true;
+        }
+        if (info->magic == LATA_SCTX_LSX_MAGIC) {
+            value[0] = regs[reg * 2];
+            value[1] = regs[reg * 2 + 1];
+            return true;
+        }
+        if (info->magic == LATA_SCTX_FPU_MAGIC) {
+            value[0] = regs[reg];
+            value[1] = 0;
+            return true;
+        }
+        cursor += info->size;
+    }
+    return false;
+}
+
+static bool lata_decode_store(uint32_t insn, ucontext_t *uc,
+                              uint64_t *addr, uint64_t value[2],
+                              unsigned *width)
+{
+    const uint64_t *gregs = (const uint64_t *) uc->uc_mcontext.__gregs;
+    unsigned rd = insn & 0x1f;
+    unsigned rj = (insn >> 5) & 0x1f;
+    unsigned rk = (insn >> 10) & 0x1f;
+    bool indexed = false;
+    int64_t offset = (int64_t)((insn >> 10) & 0xfff);
+    if (offset & 0x800) {
+        offset -= 0x1000;
+    }
+    value[1] = 0;
+
+    switch (insn & 0xffc00000u) {
+    case 0x29000000u: /* st.b */
+        *width = 1;
+        value[0] = gregs[rd];
+        break;
+    case 0x29400000u: /* st.h */
+        *width = 2;
+        value[0] = gregs[rd];
+        break;
+    case 0x29800000u: /* st.w */
+        *width = 4;
+        value[0] = gregs[rd];
+        break;
+    case 0x29c00000u: /* st.d */
+        *width = 8;
+        value[0] = gregs[rd];
+        break;
+    case 0x2b400000u: /* fst.s */
+        *width = 4;
+        if (!lata_get_fpr_pair(uc, rd, value)) return false;
+        break;
+    case 0x2bc00000u: /* fst.d */
+        *width = 8;
+        if (!lata_get_fpr_pair(uc, rd, value)) return false;
+        break;
+    case 0x2c400000u: /* vst */
+        *width = 16;
+        if (!lata_get_fpr_pair(uc, rd, value)) return false;
+        break;
+    default:
+        switch (insn & 0xffff8000u) {
+        case 0x38100000u: /* stx.b */
+            *width = 1;
+            value[0] = gregs[rd];
+            break;
+        case 0x38140000u: /* stx.h */
+            *width = 2;
+            value[0] = gregs[rd];
+            break;
+        case 0x38180000u: /* stx.w */
+            *width = 4;
+            value[0] = gregs[rd];
+            break;
+        case 0x381c0000u: /* stx.d */
+            *width = 8;
+            value[0] = gregs[rd];
+            break;
+        case 0x38380000u: /* fstx.s */
+            *width = 4;
+            if (!lata_get_fpr_pair(uc, rd, value)) return false;
+            break;
+        case 0x383c0000u: /* fstx.d */
+            *width = 8;
+            if (!lata_get_fpr_pair(uc, rd, value)) return false;
+            break;
+        case 0x38440000u: /* vstx */
+            *width = 16;
+            if (!lata_get_fpr_pair(uc, rd, value)) return false;
+            break;
+        default:
+            return false;
+        }
+        indexed = true;
+        break;
+    }
+
+    *addr = gregs[rj] + (indexed ? gregs[rk] : offset);
+    return true;
+}
+
+bool lata_emulate_protected_store(CPUState *cpu, void *sigcontext,
+                                  abi_ptr guest_addr)
+{
+    ucontext_t *uc = sigcontext;
+    uint32_t insn;
+    uint64_t addr, value[2];
+    unsigned width;
+
+    if (helper_retaddr != 0) {
+        return false;
+    }
+
+    uintptr_t host_pc = (uintptr_t) uc->uc_mcontext.__pc;
+    if (!in_code_gen_buffer((const void *)(host_pc - tcg_splitwx_diff))) {
+        return false;
+    }
+
+    memcpy(&insn, (const void *) host_pc, sizeof(insn));
+    if (!lata_decode_store(insn, uc, &addr, value, &width)) {
+        return false;
+    }
+    if (addr != (uint64_t) guest_addr) {
+        return false;
+    }
+
+    mmap_lock();
+    PageFlagsNode *p = pageflags_find(addr, addr);
+    if (!p || !(p->flags & PAGE_WRITE_ORG) || (p->flags & PAGE_WRITE) ||
+        !(p->flags & PAGE_VALID)) {
+        mmap_unlock();
+        return false;
+    }
+
+    TranslationBlock *current = tcg_tb_lookup(host_pc);
+    if (!current) {
+        mmap_unlock();
+        return false;
+    }
+    tb_page_addr_t cur_start = tb_page_addr0(current);
+    tb_page_addr_t cur_end = current->itree.last;
+    uint64_t write_end = addr + width - 1;
+    if (!(write_end < cur_start || addr > cur_end)) {
+        /* Modifying the currently executing TB needs the conservative path. */
+        mmap_unlock();
+        return false;
+    }
+
+    int fd = lata_self_mem_fd_get();
+    if (fd < 0) {
+        mmap_unlock();
+        return false;
+    }
+    ssize_t n;
+    do {
+        n = pwrite(fd, value, width, (off_t) addr);
+    } while (n < 0 && errno == EINTR);
+    if (n != (ssize_t) width) {
+        mmap_unlock();
+        return false;
+    }
+
+    tb_invalidate_phys_range(addr, write_end);
+    mmap_unlock();
+
+    uc->uc_mcontext.__pc = host_pc + 4;
+    return true;
+}
+#endif
 
 static int probe_access_internal(CPUArchState *env, vaddr addr,
                                  int fault_size, MMUAccessType access_type,
