@@ -75,6 +75,7 @@
 #include "target/arm/lata/include/lata.h"
 #include "target/arm/lata/include/translate.h"
 #include "target/arm/lata/include/translate-a64.h"
+#include "target/arm/lata/include/lata-aot.h"
 #endif
 
 TBContext tb_ctx;
@@ -184,6 +185,15 @@ static int cpu_unwind_data_from_tb(TranslationBlock *tb, uintptr_t host_pc,
     if (host_pc < iter_pc) {
         return -1;
     }
+#ifdef CONFIG_LATA
+    if (tb->lata_aot_meta) {
+        int insns_left = 0;
+        if (lata_aot_unwind_from_tb(tb, host_pc + GETPC_ADJ, data,
+                                    &insns_left)) {
+            return insns_left;
+        }
+    }
+#endif
 
     memset(data, 0, sizeof(uint64_t) * TARGET_INSN_START_WORDS);
     if (!(tb_cflags(tb) & CF_PCREL)) {
@@ -303,6 +313,10 @@ int tr_translate_tb(struct TranslationBlock *tb)
         lata_debug_dump_host(tb, gen_code_buf, gen_code_size);
     }
     lata_debug_end_tb(&debug_state);
+#ifdef CONFIG_LATA
+    lata_aot_tr_finish(tb);
+    lata_aot_tb_translated(tb);
+#endif
     tr_fini();
 
     return gen_code_size;
@@ -421,6 +435,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
     tb->jmp_insn_offset[1] = TB_JMP_OFFSET_INVALID;
     tb->lata_prelink_tb[0] = NULL;
     tb->lata_prelink_tb[1] = NULL;
+    tb->lata_aot_meta = NULL;
 #ifdef CONFIG_LATA_INSTS_PATTERN
     tb->nzcv_save[0] = TB_JMP_OFFSET_INVALID;
     tb->nzcv_save[1] = TB_JMP_OFFSET_INVALID;

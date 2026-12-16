@@ -20,6 +20,9 @@
 #include "trace.h"
 #include "exec/log.h"
 #include "qemu.h"
+#ifdef CONFIG_LATA
+#include "target/arm/lata/include/lata-aot.h"
+#endif
 #include "user-internals.h"
 #include "user-mmap.h"
 #include "target_mman.h"
@@ -225,6 +228,11 @@ int target_mprotect(abi_ulong start, abi_ulong len, int target_prot)
     }
 
     page_set_flags(start, last, page_flags);
+#ifdef CONFIG_LATA
+    if (ret == 0) {
+        lata_aot_on_mprotect(start, len, target_prot);
+    }
+#endif
     ret = 0;
 
  error:
@@ -751,6 +759,11 @@ abi_long target_mmap(abi_ulong start, abi_ulong len, int target_prot,
         }
     }
  the_end:
+#ifdef CONFIG_LATA
+    if (!(flags & MAP_ANONYMOUS) && fd > 2) {
+        lata_aot_on_mmap(start, len, target_prot, flags, fd, offset);
+    }
+#endif
     trace_target_mmap_complete(start);
     if (qemu_loglevel_mask(CPU_LOG_PAGE)) {
         FILE *f = qemu_log_trylock();
@@ -845,6 +858,9 @@ int target_munmap(abi_ulong start, abi_ulong len)
     }
 
     mmap_lock();
+#ifdef CONFIG_LATA
+    lata_aot_on_munmap(start, len);
+#endif
     mmap_reserve_or_unmap(start, len);
     page_set_flags(start, start + len - 1, 0);
     mmap_unlock();
@@ -934,11 +950,20 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
     if (host_addr == MAP_FAILED) {
         new_addr = -1;
     } else {
+#if defined(CONFIG_LATA)
+        int old_prot = page_get_flags(old_addr);
+#endif
         new_addr = h2g(host_addr);
         prot = page_get_flags(old_addr);
+#ifdef CONFIG_LATA
+        lata_aot_on_mremap(old_addr, old_size, new_addr, new_size);
+#endif
         page_set_flags(old_addr, old_addr + old_size - 1, 0);
         page_set_flags(new_addr, new_addr + new_size - 1,
                        prot | PAGE_VALID | PAGE_RESET);
+#if defined(CONFIG_LATA)
+        (void)old_prot;
+#endif
     }
     mmap_unlock();
     return new_addr;

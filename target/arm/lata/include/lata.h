@@ -173,6 +173,7 @@ void lata_gpr_cache_reset(void);
 void lata_gpr_cache_flush_all(void);
 void lata_gpr_cache_end_insn(void);
 bool lata_gpr_cache_owns_opnd(IR2_OPND opnd);
+void lata_gpr_cache_evict_opnd(IR2_OPND opnd);
 bool lata_gpr_cache_adopt_clean(int i, IR2_OPND opnd);
 bool lata_gpr_cache_reclaim(void);
 

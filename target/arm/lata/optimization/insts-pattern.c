@@ -8,6 +8,7 @@
 #include "env.h"
 #include "clear-high.h"
 #include "dataflow.h"
+#include "target/arm/lata/include/lata-aot.h"
 
 #ifdef CONFIG_LATA_INSTS_PATTERN
 
@@ -116,7 +117,7 @@ static void pattern_goto_tb(DisasContext *s, int n, int64_t diff)
     la_jirl(zero_ir2_opnd, a0_ir2_opnd, 0);
 
     try_free_itemp(la_a0);  // ensure a0 not held by temp pool
-    li_d(a0_ir2_opnd, s->pc_curr + diff + 4);
+    lata_aot_emit_guest_ptr(a0_ir2_opnd, s->pc_curr + diff + 4);
     la_st_d(a0_ir2_opnd, env_ir2_opnd, env_offset_pc());
 
     if (qemu_loglevel_mask(CPU_LOG_TB_NOCHAIN))
@@ -125,17 +126,13 @@ static void pattern_goto_tb(DisasContext *s, int n, int64_t diff)
     }
     else
     {
-        uint32_t hi32 = ((uint64_t)tb | n) >> 32;
-        uint32_t lo32 = ((uint64_t)tb | n) & 0xffffffff;
-
-        la_lu12i_w(a0_ir2_opnd, lo32 >> 12);
-        la_ori(a0_ir2_opnd, a0_ir2_opnd, lo32 & 0xfff);
-        la_lu32i_d(a0_ir2_opnd, hi32 & 0xfffff);
+        lata_aot_emit_tb_ptr(a0_ir2_opnd, tb, n);
     }
 
     int64_t curr_ins_pos = (unsigned long)s->base->tb->tc.ptr + (lsenv->tr_data->real_ir2_inst_num << 2);
     int64_t exit_offset = context_switch_native_to_bt - curr_ins_pos;
 
+    lata_aot_note_ctx_branch(LATA_AOT_REL_BRANCH_CTX_FROM_NATIVE);
     ir2_opnd_build(&ir2_opnd_addr, IR2_OPND_IMM, exit_offset >> 2);
     la_b(ir2_opnd_addr);
 }

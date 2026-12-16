@@ -15,6 +15,7 @@ check-help:
 ifneq ($(filter $(all-check-targets), check-softfloat),)
 	@echo " $(MAKE) check-tcg              Run TCG tests"
 	@echo " $(MAKE) check-lata-apps        Run codex/claude AArch64 smoke gate (external binaries)"
+	@echo " $(MAKE) check-lata-aot-apps    Run codex/claude AArch64 AOT smoke gate (external binaries)"
 	@echo " $(MAKE) check-softfloat        Run FPU emulation tests"
 endif
 	@echo " $(MAKE) check-avocado          Run avocado (integration) tests for currently configured targets"
@@ -104,6 +105,20 @@ check-lata-apps:
 	        --darling-root "$(LATA_DARLING_ROOT)" \
 	        --lata-darwin "$(LATA_DARWIN)", \
 	    "GATE", "LATA codex/claude")
+
+.PHONY: check-lata-aot-apps
+check-lata-aot-apps:
+	$(call quiet-command, \
+	    $(PYTHON) $(SRC_PATH)/scripts/ci/lata-app-gate.py \
+	        --aot \
+	        --qemu $(BUILD_DIR)/lata-aarch64 \
+	        --sysroot "$(LATA_SYSROOT)" \
+	        --codex "$(LATA_CODEX)" \
+	        --claude "$(LATA_CLAUDE)" \
+	        --codex-darwin "$(LATA_CODEX_DARWIN)" \
+	        --darling-root "$(LATA_DARLING_ROOT)" \
+	        --lata-darwin "$(LATA_DARWIN)", \
+	    "GATE", "LATA AOT codex/claude")
 
 # Opt-in CI gate: set LATA_APP_GATE=1 to make "make check" enforce it.
 ifeq ($(LATA_APP_GATE),1)

@@ -147,6 +147,7 @@
 #include "cpu_loop-common.h"
 #ifdef CONFIG_LATA
 #include "target/arm/lata/include/lata.h"
+#include "target/arm/lata/include/lata-aot.h"
 #endif
 
 #ifndef CLONE_IO
@@ -6901,6 +6902,9 @@ static int do_fork(CPUArchState *env, unsigned int flags, abi_ulong newsp,
         ret = fork();
         if (ret == 0) {
             /* Child Process.  */
+#ifdef CONFIG_LATA
+            lata_aot_on_fork_child();
+#endif
             cpu_clone_regs_child(env, newsp, flags);
             fork_end(1);
             /* There is a race condition here.  The parent process could
@@ -8945,6 +8949,9 @@ static int do_execv(CPUArchState *cpu_env, int dirfd,
         const char *host_exe = path(exe);
 
         if (is_target_exec_elf(host_exe)) {
+#ifdef CONFIG_LATA
+            lata_aot_on_exit();
+#endif
             ret = guest_exec_reexec(host_exe, argp, envp);
             unlock_user(p, pathname, 0);
             goto execve_end;
@@ -9526,6 +9533,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
         pthread_mutex_unlock(&clone_lock);
 #ifdef CONFIG_LATA
         lata_fam_destroy(cpu_env);
+        lata_aot_on_exit();
 #endif
         preexit_cleanup(cpu_env, arg1);
         _exit(arg1);
@@ -11433,6 +11441,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
     case TARGET_NR_exit_group:
 #ifdef CONFIG_LATA
         lata_fam_destroy(cpu_env);
+        lata_aot_on_exit();
 #endif
         preexit_cleanup(cpu_env, arg1);
         return get_errno(exit_group(arg1));

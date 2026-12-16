@@ -23,6 +23,13 @@ extern int option_lata_tu_stats;
 extern int option_lata_fam_stats;
 extern int option_lata_peephole_stats;
 
+extern int option_lata_aot;
+extern int option_lata_aot_generate;
+extern int option_lata_aot_load;
+extern char *option_lata_aot_dir;
+extern int option_lata_aot_debug;
+extern int option_lata_aot_stats;
+
 extern uint64_t lata_debug_tb_pc;
 extern uint64_t lata_trace_mem;
 extern uint64_t lata_break_insn;
@@ -49,5 +56,11 @@ void lata_options_parse_fam_cache(const char *arg);
 void lata_options_enable_tu_stats(const char *arg);
 void lata_options_enable_fam_stats(const char *arg);
 void lata_options_enable_peephole_stats(const char *arg);
+void lata_options_parse_aot(const char *arg);
+void lata_options_parse_aot_generate(const char *arg);
+void lata_options_parse_aot_load(const char *arg);
+void lata_options_parse_aot_dir(const char *arg);
+void lata_options_parse_aot_debug(const char *arg);
+void lata_options_enable_aot_stats(const char *arg);
 
 #endif

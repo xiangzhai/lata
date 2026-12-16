@@ -15,6 +15,7 @@
 #include "target/arm/lata/include/lata-debug.h"
 #include "target/arm/lata/include/dataflow.h"
 #include "tu.h"
+#include "target/arm/lata/include/lata-aot.h"
 #include "disas/disas.h"
 
 #ifdef CONFIG_LATA_TU
@@ -347,6 +348,7 @@ static void tu_reset_tb(TranslationBlock *tb)
     tb->jmp_list_next[1] = (uintptr_t)NULL;
     tb->lata_prelink_tb[0] = NULL;
     tb->lata_prelink_tb[1] = NULL;
+    tb->lata_aot_meta = NULL;
 
     /* init top in and top out */
     tb->jmp_reset_offset[0] = TB_JMP_OFFSET_INVALID;
@@ -997,6 +999,33 @@ static uintptr_t lata_tu_map_moved_addr(uintptr_t old_addr,
     return old_addr;
 }
 
+static bool lata_tu_decode_direct_branch(uintptr_t addr, uint32_t insn,
+                                             uintptr_t *target, int *kind)
+{
+    if ((insn & 0xFC000000) == 0x50000000) {
+        *target = tu_b_target(addr, insn);
+        *kind = 0;
+        return true;
+    }
+    if ((insn & 0xF8000000) == 0x40000000) {
+        int64_t imm = ((insn >> 10) & 0xffff) | ((insn & 0x1f) << 16);
+        if (imm & 0x100000) {
+            imm -= 0x200000;
+        }
+        *target = addr + (imm << 2);
+        *kind = 2;
+        return true;
+    }
+    if ((insn & 0xFC000000) >= 0x58000000 &&
+        (insn & 0xFC000000) <= 0x6c000000) {
+        int64_t imm = (int16_t)((insn >> 10) & 0xffff);
+        *target = addr + (imm << 2);
+        *kind = 1;
+        return true;
+    }
+    return false;
+}
+
 static void lata_tu_relocate_direct_branches(uintptr_t old_rx,
                                              uintptr_t new_rx,
                                              size_t size,
@@ -1008,12 +1037,12 @@ static void lata_tu_relocate_direct_branches(uintptr_t old_rx,
     for (size_t off = 0; off + 4 <= size; off += 4) {
         uint32_t insn = *(uint32_t *)(new_rx + off);
         uintptr_t old_target, new_target;
+        int kind;
 
-        if ((insn & 0xFC000000) != 0x50000000) {
+        if (!lata_tu_decode_direct_branch(old_rx + off, insn, &old_target,
+                                          &kind)) {
             continue;
         }
-
-        old_target = tu_b_target(old_rx + off, insn);
         if (old_target == context_switch_native_to_bt) {
             new_target = context_switch_native_to_bt;
         } else {
@@ -1026,8 +1055,16 @@ static void lata_tu_relocate_direct_branches(uintptr_t old_rx,
             continue;
         }
 
-        lsassertm(tu_patch_b(new_rx + off, new_target),
-                  "TU direct branch is out of range after code movement\n");
+        if (kind == 0) {
+            lsassertm(tu_patch_b(new_rx + off, new_target),
+                      "TU direct branch is out of range after code movement\n");
+        } else if (kind == 1) {
+            lsassertm(tu_patch_bcc16(new_rx + off, new_target),
+                      "TU bcc16 branch is out of range after code movement\n");
+        } else {
+            lsassertm(tu_patch_bcc20(new_rx + off, new_target),
+                      "TU bcc20 branch is out of range after code movement\n");
+        }
     }
 }
 
@@ -1162,6 +1199,10 @@ static void lata_tu_move_unlink_stubs_to_cold_tail(TranslationBlock **tb_list,
                                              map_count);
         }
 
+        if (cold_size[i] != 0) {
+            lata_aot_adjust_cold_relocs(tb, hot_size[i], old_cold_rx[i],
+                                        new_cold_rx[i], new_hot_rx[i]);
+        }
         for (int n = 0; n < 2; n++) {
             LataTUEdge *edge = &tb->tu_edges[n];
 

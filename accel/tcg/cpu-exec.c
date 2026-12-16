@@ -48,6 +48,7 @@
 #include "target/arm/lata/include/lata-debug.h"
 #include "target/arm/lata/include/lata-options.h"
 #include "target/arm/lata/include/lata.h"
+#include "target/arm/lata/include/lata-aot.h"
 #endif
 #ifdef CONFIG_LATA_TU
 #include "tu.h"
@@ -1123,14 +1124,22 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
                 uint32_t h;
 
                 mmap_lock();
-#ifdef CONFIG_LATA_TU
-                tb = tu_gen_code(cpu, pc, cs_base, flags, cflags);
-                mmap_unlock();
-                tu_gen_code_post(cpu);
-#else
-                tb = tb_gen_code(cpu, pc, cs_base, flags, cflags);
-                mmap_unlock();
+#ifdef CONFIG_LATA
+                tb = lata_aot_lookup(cpu, pc, cs_base, flags, cflags);
+                if (tb != NULL) {
+                    mmap_unlock();
+                } else
 #endif
+                {
+#ifdef CONFIG_LATA_TU
+                    tb = tu_gen_code(cpu, pc, cs_base, flags, cflags);
+                    mmap_unlock();
+                    tu_gen_code_post(cpu);
+#else
+                    tb = tb_gen_code(cpu, pc, cs_base, flags, cflags);
+                    mmap_unlock();
+#endif
+                }
 
                 /*
                  * We add the TB in the virtual pc hash table

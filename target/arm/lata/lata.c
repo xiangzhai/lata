@@ -5,6 +5,7 @@
 #include "target/arm/lata/include/ir2-peephole.h"
 #include "target/arm/lata/include/dataflow.h"
 #include "lata-debug.h"
+#include "target/arm/lata/include/lata-aot.h"
 
 #include "exec/exec-all.h"
 #include "qemu/cacheflush.h"
@@ -355,6 +356,9 @@ void tr_init(void* tb)
     //int i = 0;
 
     t->curr_tb = tb;
+#ifdef CONFIG_LATA
+    lata_aot_tr_begin(tb);
+#endif
     /* register allocation init */
     ra_free_all();
     lata_gpr_cache_reset();
@@ -465,6 +469,21 @@ bool lata_gpr_cache_owns_opnd(IR2_OPND opnd)
     }
     return lata_gpr_cache_host_mask &
            (1u << ir2_opnd_base_reg_num(&opnd));
+}
+
+void lata_gpr_cache_evict_opnd(IR2_OPND opnd)
+{
+    int host_reg;
+    int index;
+
+    if (!ir2_opnd_is_ireg(&opnd)) {
+        return;
+    }
+    host_reg = ir2_opnd_base_reg_num(&opnd);
+    index = lata_gpr_cache_find_host(host_reg);
+    if (index >= 0) {
+        lata_gpr_cache_invalidate_slot(index);
+    }
 }
 
 bool lata_gpr_cache_adopt_clean(int i, IR2_OPND opnd)
@@ -817,7 +836,6 @@ int tr_ir2_assemble(const void *code_start_addr, int max_bytes)
 
     /* 1. assign temp register to physical register */
     /* now, temp register is physical register */
-
     lata_ir2_peephole_run();
 
     /* 2. assemble, recording label positions and queueing forward branches. */
@@ -840,6 +858,18 @@ int tr_ir2_assemble(const void *code_start_addr, int max_bytes)
             lsassertm(label_num_to_ir2_num[label_num] == -1,
                       "label %d is in multiple positions\n", label_num);
             label_num_to_ir2_num[label_num] = code_nr;
+        } else if (opcode == LISA_X86_INST && pir2->op_count == 4 &&
+                   ir2_opnd_is_imm(&pir2->_opnd[0])) {
+            uint32_t magic = (uint32_t)pir2->_opnd[0]._imm32;
+            if ((magic & 0xffff0000u) == 0x4c410000u) {
+                uint16_t kind = magic & 0xffffu;
+                uint16_t aux = (uint16_t)pir2->_opnd[2]._imm32;
+                int64_t addend =
+                    (int64_t)(((uint64_t)(uint32_t)pir2->_opnd[1]._assist << 32) |
+                              (uint32_t)pir2->_opnd[1]._imm32);
+                lata_aot_record_assemble_reloc((uint32_t)(code_nr * 4),
+                                               kind, aux, addend);
+            }
         } else if (opcode != LISA_X86_INST) {
             uint32 result = 0;
             IR2_OPND *label_opnd = branch_label_opnd(pir2);

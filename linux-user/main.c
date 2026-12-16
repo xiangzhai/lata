@@ -62,6 +62,7 @@
 
 #ifdef CONFIG_LATA
 #include "target/arm/lata/include/lata.h"
+#include "target/arm/lata/include/lata-aot.h"
 #endif
 
 #ifndef AT_FLAGS_PRESERVE_ARGV0
@@ -483,6 +484,36 @@ static void handle_arg_lata_dataflow_opt(const char *arg)
 {
     lata_options_parse_dataflow_opt(arg);
 }
+
+static void handle_arg_lata_aot(const char *arg)
+{
+    lata_options_parse_aot(arg);
+}
+
+static void handle_arg_lata_aot_generate(const char *arg)
+{
+    lata_options_parse_aot_generate(arg);
+}
+
+static void handle_arg_lata_aot_load(const char *arg)
+{
+    lata_options_parse_aot_load(arg);
+}
+
+static void handle_arg_lata_aot_dir(const char *arg)
+{
+    lata_options_parse_aot_dir(arg);
+}
+
+static void handle_arg_lata_aot_debug(const char *arg)
+{
+    lata_options_parse_aot_debug(arg);
+}
+
+static void handle_arg_lata_aot_stats(const char *arg)
+{
+    lata_options_enable_aot_stats(arg);
+}
 #endif
 
 #ifdef CONFIG_LATA_DEBUG
@@ -629,6 +660,20 @@ static const struct qemu_argument arg_table[] = {
      "1",          "enable precise FP exception/DN/FTZ simulation (1=on, 0=off, default: 1)"},
     {"lata-dataflow-opt", "LATA_DATAFLOW_OPT", true, handle_arg_lata_dataflow_opt,
      "1", "enable LATA cross-TB dataflow optimizations (1=on, 0=off)"},
+    {"lata-aot", "LATA_AOT", true, handle_arg_lata_aot,
+     "0|1", "enable LATA persistent AOT cache (default off; set LATA_AOT=1)"},
+    {"lata-aot-generate", "LATA_AOT_GENERATE", true,
+     handle_arg_lata_aot_generate,
+     "-1|0|1", "AOT generation mode: auto (-1), off (0), force (1)"},
+    {"lata-aot-load", "LATA_AOT_LOAD", true, handle_arg_lata_aot_load,
+     "0|1", "load existing LATA AOT cache (default 1)"},
+    {"lata-aot-dir", "LATA_AOT_DIR", true, handle_arg_lata_aot_dir,
+     "dir", "LATA AOT cache directory"},
+    {"lata-aot-debug", "LATA_AOT_DEBUG", true, handle_arg_lata_aot_debug,
+     "0|1", "print LATA AOT debug messages"},
+    {"lata-aot-stats", "LATA_AOT_STATS", false,
+     handle_arg_lata_aot_stats,
+     "", "print LATA AOT statistics at exit"},
 #endif
 #ifdef CONFIG_LATA_DEBUG
     {"lata-dump", "LATA_DUMP", true, handle_arg_lata_dump,
@@ -1126,6 +1171,10 @@ int main(int argc, char **argv, char **envp)
     task_settid(ts);
 
     fd_trans_init();
+
+#ifdef CONFIG_LATA
+    lata_aot_init();
+#endif
 
     ret = loader_exec(execfd, exec_path, target_argv, target_environ, regs,
         info, &bprm);

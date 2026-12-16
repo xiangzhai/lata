@@ -3,6 +3,7 @@
 #include "target/arm/tcg/translate.h"
 #include "include/exec/helper-proto.h"
 #include "lata.h"
+#include "lata-aot.h"
 #include "env.h"
 
 #endif

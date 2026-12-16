@@ -35,6 +35,7 @@
 #include "internal.h"
 #ifdef CONFIG_LATA
 #include "target/arm/lata/include/lata.h"
+#include "target/arm/lata/include/lata-aot.h"
 #endif
 
 

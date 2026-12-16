@@ -30,6 +30,9 @@
 #include "trace/trace-root.h"
 #include "tcg/tcg-ldst.h"
 #include "internal.h"
+#ifdef CONFIG_LATA
+#include "target/arm/lata/include/lata-aot.h"
+#endif
 #if defined(CONFIG_LATA) && defined(CONFIG_USER_ONLY) && defined(__loongarch__)
 #include <sys/ucontext.h>
 #include <fcntl.h>
@@ -715,6 +718,10 @@ int page_unprotect(target_ulong address, uintptr_t pc)
         mmap_unlock();
         return 0;
     }
+#ifdef CONFIG_LATA
+    lata_aot_mark_smc(address & TARGET_PAGE_MASK,
+                      (address & TARGET_PAGE_MASK) | ~TARGET_PAGE_MASK);
+#endif
 
     current_tb_invalidated = false;
     if (p->flags & PAGE_WRITE) {
@@ -992,6 +999,9 @@ bool lata_emulate_protected_store(CPUState *cpu, void *sigcontext,
         return false;
     }
 
+#ifdef CONFIG_LATA
+    lata_aot_mark_smc(addr, write_end);
+#endif
     tb_invalidate_phys_range(addr, write_end);
     mmap_unlock();
 

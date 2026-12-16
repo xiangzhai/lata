@@ -26,6 +26,13 @@ int option_lata_tu_stats;
 int option_lata_fam_stats;
 int option_lata_peephole_stats;
 
+int option_lata_aot;
+int option_lata_aot_generate = -1;
+int option_lata_aot_load = 1;
+char *option_lata_aot_dir;
+int option_lata_aot_debug;
+int option_lata_aot_stats;
+
 uint64_t lata_debug_tb_pc;
 uint64_t lata_trace_mem;
 uint64_t lata_break_insn;
@@ -88,6 +95,11 @@ void lata_options_init(void)
     option_lata_tu_stats = 0;
     option_lata_fam_stats = 0;
     option_lata_peephole_stats = 0;
+    option_lata_aot = 0;
+    option_lata_aot_generate = -1;
+    option_lata_aot_load = 1;
+    option_lata_aot_debug = 0;
+    option_lata_aot_stats = 0;
 
     lata_debug_tb_pc = 0;
     lata_trace_mem = 0;
@@ -309,4 +321,48 @@ void lata_options_enable_fam_stats(const char *arg)
 void lata_options_enable_peephole_stats(const char *arg)
 {
     option_lata_peephole_stats = !arg || atoi(arg) != 0;
+}
+
+void lata_options_parse_aot(const char *arg)
+{
+    if (arg) {
+        option_lata_aot = atoi(arg);
+    }
+}
+
+void lata_options_parse_aot_generate(const char *arg)
+{
+    if (arg) {
+        option_lata_aot_generate = atoi(arg);
+        if (option_lata_aot_generate < -1 || option_lata_aot_generate > 1) {
+            option_lata_aot_generate = -1;
+        }
+    }
+}
+
+void lata_options_parse_aot_load(const char *arg)
+{
+    if (arg) {
+        option_lata_aot_load = atoi(arg) != 0;
+    }
+}
+
+void lata_options_parse_aot_dir(const char *arg)
+{
+    if (arg && *arg) {
+        g_free(option_lata_aot_dir);
+        option_lata_aot_dir = g_strdup(arg);
+    }
+}
+
+void lata_options_parse_aot_debug(const char *arg)
+{
+    if (arg) {
+        option_lata_aot_debug = atoi(arg) != 0;
+    }
+}
+
+void lata_options_enable_aot_stats(const char *arg)
+{
+    option_lata_aot_stats = !arg || atoi(arg) != 0;
 }

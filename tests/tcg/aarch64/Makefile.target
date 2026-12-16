@@ -9,9 +9,63 @@ AARCH64_SRC=$(SRC_PATH)/tests/tcg/aarch64
 VPATH 		+= $(AARCH64_SRC)
 
 # Base architecture tests
-AARCH64_TESTS=fcvt pcalign-a64 lse2-fault lata-flags lata-movwide lata-forkexit lata-tu-overlap lata-ldlit lata-lse-alias lata-stxr-alias lata-mmap-hint lata-exec lata-seccomp lata-uadalp lata-udot lata-pmull lata-fp16-sign lata-sha512 lata-sysreg-io lata-wclear-branch lata-mremap-dontunmap lata-mmap-exec lata-page-flags lata-fcadd lata-cas-wclear lata-shll lata-fcvt-simd lata-cmp-branch-vec lata-df-vec-rd lata-fam-invalidate lata-str-imm lata-pair-imm lata-fam-branch lata-smc-write lata-cmp-xzr
+AARCH64_TESTS=fcvt pcalign-a64 lse2-fault lata-flags lata-movwide lata-forkexit lata-tu-overlap lata-ldlit lata-lse-alias lata-stxr-alias lata-mmap-hint lata-exec lata-seccomp lata-uadalp lata-udot lata-pmull lata-fp16-sign lata-sha512 lata-sysreg-io lata-wclear-branch lata-mremap-dontunmap lata-mmap-exec lata-page-flags lata-fcadd lata-cas-wclear lata-shll lata-fcvt-simd lata-cmp-branch-vec lata-df-vec-rd lata-fam-invalidate lata-str-imm lata-pair-imm lata-fam-branch lata-smc-write lata-cmp-xzr lata-isb-tb lata-tu-large lata-cas-byte lata-aot lata-aot-mmap lata-aot-invalidate lata-aot-signal lata-aot-nzcv lata-aot-bti lata-aot-tu lata-aot-concurrency
 
 fcvt: LDFLAGS+=-lm
+
+lata-aot: CFLAGS+=-O2
+lata-aot-concurrency: CFLAGS+=-pthread
+lata-aot-concurrency: LDFLAGS+=-pthread
+lata-isb-tb: CFLAGS+=-march=armv8.5-a+sb
+
+AOT_TEST_RUNNER = QEMU="$(QEMU)" QEMU_OPTS="$(QEMU_OPTS)" sh $(AARCH64_SRC)/run-lata-aot.sh
+
+run-lata-aot: lata-aot
+	$(call quiet-command, $(AOT_TEST_RUNNER) double "$<", TEST, "lata-aot on $(TARGET_NAME)")
+
+run-lata-aot-mmap: lata-aot-mmap
+	$(call quiet-command, $(AOT_TEST_RUNNER) mmap "$<", TEST, "lata-aot-mmap on $(TARGET_NAME)")
+
+run-lata-aot-invalidate: lata-aot-invalidate
+	$(call quiet-command, AOT_EXPECT_SMC=1 $(AOT_TEST_RUNNER) double "$<", TEST, "lata-aot-invalidate on $(TARGET_NAME)")
+
+run-lata-aot-signal: lata-aot-signal
+	$(call quiet-command, $(AOT_TEST_RUNNER) double "$<", TEST, "lata-aot-signal on $(TARGET_NAME)")
+
+run-lata-aot-nzcv: lata-aot-nzcv
+	$(call quiet-command, $(AOT_TEST_RUNNER) double "$<", TEST, "lata-aot-nzcv on $(TARGET_NAME)")
+
+run-lata-aot-compat: lata-aot
+	$(call quiet-command, $(AOT_TEST_RUNNER) compat "$<", TEST, "lata-aot-compat on $(TARGET_NAME)")
+
+run-lata-aot-concurrent: lata-aot
+	$(call quiet-command, $(AOT_TEST_RUNNER) concurrent "$<", TEST, "lata-aot-concurrent on $(TARGET_NAME)")
+
+run-lata-aot-auto: lata-aot
+	$(call quiet-command, $(AOT_TEST_RUNNER) auto "$<", TEST, "lata-aot-auto on $(TARGET_NAME)")
+
+run-lata-aot-bti: lata-aot-bti
+	$(call quiet-command, $(AOT_TEST_RUNNER) bti "$<", TEST, "lata-aot-bti on $(TARGET_NAME)")
+
+run-lata-aot-tu: lata-aot-tu
+	$(call quiet-command, $(AOT_TEST_RUNNER) double "$<", TEST, "lata-aot-tu on $(TARGET_NAME)")
+
+run-lata-aot-tu-overlap: lata-tu-overlap
+	$(call quiet-command, AOT_EXPECT_OUT="tu-overlap ok" $(AOT_TEST_RUNNER) double-ignore "$<", TEST, "lata-aot-tu-overlap on $(TARGET_NAME)")
+
+run-lata-aot-tu-large: lata-tu-large
+	$(call quiet-command, $(AOT_TEST_RUNNER) double "$<", TEST, "lata-aot-tu-large on $(TARGET_NAME)")
+
+run-lata-aot-concurrency: lata-aot-concurrency
+	$(call quiet-command, $(AOT_TEST_RUNNER) double "$<", TEST, "lata-aot-concurrency on $(TARGET_NAME)")
+
+run-lata-aot-forkexit: lata-forkexit
+	$(call quiet-command, AOT_EXPECT_OUT="forkexit ok" $(AOT_TEST_RUNNER) double-ignore "$<", TEST, "lata-aot-forkexit on $(TARGET_NAME)")
+
+run-lata-aot-exec: lata-exec
+	$(call quiet-command, AOT_EXPECT_OUT="lata-exec ok" $(AOT_TEST_RUNNER) double-ignore "$<", TEST, "lata-aot-exec on $(TARGET_NAME)")
+
+EXTRA_RUNS += run-lata-aot-auto run-lata-aot-compat run-lata-aot-concurrent run-lata-aot-bti run-lata-aot-tu run-lata-aot-tu-overlap run-lata-aot-tu-large run-lata-aot-concurrency run-lata-aot-forkexit run-lata-aot-exec
 
 lata-forkexit: CFLAGS+=-pthread
 lata-forkexit: LDFLAGS+=-pthread
@@ -25,6 +79,7 @@ lata-fp16-sign: CFLAGS+=-march=armv8.2-a+fp16
 lata-sha512: CFLAGS+=-march=armv8.2-a+sha3
 lata-fcadd: CFLAGS+=-march=armv8.2-a+fcma
 lata-cas-wclear: CFLAGS+=-march=armv8.1-a
+lata-cas-byte: CFLAGS+=-march=armv8.1-a+lse
 
 run-fcvt: fcvt
 	$(call run-test,$<,$(QEMU) $<, "$< on $(TARGET_NAME)")

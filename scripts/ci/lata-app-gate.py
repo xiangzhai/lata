@@ -183,22 +183,76 @@ def check_prereqs(args):
     return None
 
 
+def aot_env_for(args, label, generate=False, stats=False):
+    if not getattr(args, "aot", False):
+        return None
+    cache = os.path.join(args.aot_cache, label)
+    os.makedirs(cache, exist_ok=True)
+    env = os.environ.copy()
+    env["LATA_AOT"] = "1"
+    env["LATA_AOT_DIR"] = cache
+    env["LATA_AOT_GENERATE"] = "1" if generate else "0"
+    env["LATA_AOT_LOAD"] = "1"
+    env["LATA_AOT_STATS"] = "1" if stats else "0"
+    return env
+
+
+def warm_aot_version(args, binary, label):
+    """Populate an isolated AOT cache from a --version run."""
+    env = aot_env_for(args, label, generate=True, stats=False)
+    cmd = [args.qemu, "-L", args.sysroot, binary, "--version"]
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=args.timeout,
+                              env=env)
+    except subprocess.TimeoutExpired:
+        print("FAIL: AOT warm %s --version timed out" % label)
+        return 1
+    output = proc.stdout.decode("utf-8", "replace")
+    if proc.returncode != 0:
+        print("FAIL: AOT warm %s --version rc=%d: %s" %
+              (label, proc.returncode, output[-500:]))
+        return 1
+    if "[LATA AOT] enabled" not in output:
+        print("FAIL: AOT warm %s did not report enabled: %s" %
+              (label, output[-500:]))
+        return 1
+    cache = os.path.join(args.aot_cache, label)
+    if not any(name.endswith(".aot") for name in os.listdir(cache)):
+        print("FAIL: AOT warm %s did not produce a cache file" % label)
+        return 1
+    print("ok: AOT warm %s --version" % label)
+    return 0
+
+
 def run_version(args, binary, label):
     if not os.path.isfile(binary):
         return skip("%s binary not found: %s" % (label, binary))
 
+    env = aot_env_for(args, label, generate=False, stats=True)
     cmd = [args.qemu, "-L", args.sysroot, binary, "--version"]
     try:
         proc = subprocess.run(cmd, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, timeout=args.timeout)
+                              stderr=subprocess.STDOUT, timeout=args.timeout,
+                              env=env)
     except subprocess.TimeoutExpired:
         print("FAIL: %s --version timed out" % label)
         return 1
+    output = proc.stdout.decode("utf-8", "replace")
     if proc.returncode != 0:
         print("FAIL: %s --version rc=%d: %s" %
-              (label, proc.returncode,
-               proc.stdout.decode("utf-8", "replace")[-500:]))
+              (label, proc.returncode, output[-500:]))
         return 1
+    if env is not None:
+        if "[LATA AOT] enabled" not in output:
+            print("FAIL: AOT %s --version missing enabled message" % label)
+            return 1
+        if not re.search(r"loaded_units=[1-9][0-9]*", output) or \
+           not re.search(r"loaded_tbs=[1-9][0-9]*", output):
+            print("FAIL: AOT %s --version did not load cache: %s" %
+                  (label, output[-500:]))
+            return 1
+        print("ok: AOT %s --version loaded cache" % label)
     print("ok: %s --version" % label)
     return 0
 
@@ -310,7 +364,8 @@ def run_codex_tui(args):
         return skip("codex binary not found: %s" % args.codex)
 
     argv = [args.qemu, "-L", args.sysroot, args.codex, "--no-daemon"]
-    app = PtyApp(argv, cwd=REPO_ROOT)
+    env = aot_env_for(args, "codex", generate=False, stats=False)
+    app = PtyApp(argv, cwd=REPO_ROOT, env=env)
     try:
         ready = app.wait_for(
             [rb"state=idle:app=codex", rb"Ask Codex to do anything"],
@@ -319,6 +374,22 @@ def run_codex_tui(args):
             print("FAIL: codex TUI did not reach idle: %s" %
                   plain(app.buf)[-500:])
             return 1
+
+        if getattr(args, "aot", False):
+            # AOT TUI smoke must not depend on a model reply or keybinding
+            # timing.  Version checks above already assert cache hits; here
+            # verify the TUI stays alive with AOT enabled through startup.
+            app.poll(1.0)
+            if not app.alive():
+                print("FAIL: codex AOT TUI exited during startup: %s" %
+                      plain(app.buf)[-500:])
+                return 1
+            if "[LATA AOT] enabled" not in plain(app.buf):
+                print("FAIL: codex AOT TUI missing enabled message: %s" %
+                      plain(app.buf)[-500:])
+                return 1
+            print("ok: codex AOT interactive startup")
+            return 0
 
         # Let the final screen settle before submitting.
         app.poll(2.0)
@@ -549,7 +620,8 @@ def run_claude_tui(args):
         write_claude_config(cfg_path, cfg)
 
     argv = [args.qemu, "-L", args.sysroot, args.claude]
-    app = PtyApp(argv, cwd=REPO_ROOT)
+    env = aot_env_for(args, "claude", generate=False, stats=False)
+    app = PtyApp(argv, cwd=REPO_ROOT, env=env)
     try:
         # Claude's TUI varies with auth/config.  A configured terminal must
         # at least start and keep running; immediate crashes are caught.
@@ -592,6 +664,8 @@ def main():
     parser.add_argument("--input-timeout", type=float, default=30.0)
     parser.add_argument("--no-codex", action="store_true")
     parser.add_argument("--no-claude", action="store_true")
+    parser.add_argument("--aot", action="store_true",
+                        help="warm/verify LATA AOT caches for codex/claude")
     args = parser.parse_args()
 
     args.qemu = expand(args.qemu)
@@ -617,19 +691,31 @@ def main():
     if rc is not None:
         return rc
 
-    rc = 0
-    if not args.no_codex:
-        rc |= run_version(args, args.codex, "codex")
+    args.aot_cache = None
+    if args.aot:
+        args.aot_cache = tempfile.mkdtemp(prefix="lata-aot-gate-")
+    try:
+        rc = 0
+        if args.aot and not args.no_codex and os.path.isfile(args.codex):
+            rc |= warm_aot_version(args, args.codex, "codex")
+        if args.aot and rc == 0 and not args.no_claude and \
+                os.path.isfile(args.claude):
+            rc |= warm_aot_version(args, args.claude, "claude")
+        if not args.no_codex and rc == 0:
+            rc |= run_version(args, args.codex, "codex")
+            if rc == 0:
+                rc |= run_codex_tui(args)
+        if not args.no_claude and rc == 0:
+            rc |= run_version(args, args.claude, "claude")
+            rc |= run_claude_tui(args)
         if rc == 0:
-            rc |= run_codex_tui(args)
-    if not args.no_claude and rc == 0:
-        rc |= run_version(args, args.claude, "claude")
-        rc |= run_claude_tui(args)
-    if rc == 0:
-        rc |= run_darwin_version(args)
-    if rc == 0:
-        rc |= run_darwin_tui(args)
-    return 0 if rc == 0 else 1
+            rc |= run_darwin_version(args)
+        if rc == 0:
+            rc |= run_darwin_tui(args)
+        return 0 if rc == 0 else 1
+    finally:
+        if args.aot_cache:
+            shutil.rmtree(args.aot_cache, ignore_errors=True)
 
 
 if __name__ == "__main__":

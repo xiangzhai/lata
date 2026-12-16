@@ -201,6 +201,7 @@ void lata_gen_exit_tb_ret_0(DisasContext* s)
     int64_t curr_ins_pos = (unsigned long)s->base->tb->tc.ptr + (lsenv->tr_data->real_ir2_inst_num << 2);
     int64_t exit_offset = context_switch_native_to_bt_ret_0 - curr_ins_pos;
 
+    lata_aot_note_ctx_branch(LATA_AOT_REL_BRANCH_CTX_FROM_NATIVE_RET0);
     ir2_opnd_build(&ir2_opnd_addr, IR2_OPND_IMM, exit_offset >> 2);
     la_b(ir2_opnd_addr);
     s->base->is_jmp = DISAS_NORETURN;
@@ -208,7 +209,7 @@ void lata_gen_exit_tb_ret_0(DisasContext* s)
 
 static void lata_gen_a64_update_pc_value(target_ulong dest)
 {
-    li_d(a0_ir2_opnd, dest);
+    lata_aot_emit_guest_ptr(a0_ir2_opnd, dest);
     la_st_d(a0_ir2_opnd, env_ir2_opnd, env_offset_pc());
 }
 
@@ -228,27 +229,20 @@ void lata_gen_a64_update_pc(DisasContext* s, target_long diff)
  * gen_tb_start(): load the exit-request word and leave through the normal
  * epilogue so the C loop can handle the request.
  */
-static void lata_gen_tb_exit_request_check(TranslationBlock *tb,
-                                            IR2_OPND *slow_exit)
+static void lata_gen_tb_exit_request_check(TranslationBlock *tb)
 {
-    *slow_exit = ir2_opnd_new_type(IR2_OPND_LABEL);
-
-    la_ld_w(t0_ir2_opnd, env_ir2_opnd, env_offset_exit_request());
-    /*
-     * Keep the common path a fall-through: exit requests are rare, so place
-     * the cold PC-store/exit sequence out of line at the end of the TB.  This
-     * also makes the forward conditional branch not taken in the common case.
-     */
-    la_blt(t0_ir2_opnd, zero_ir2_opnd, *slow_exit);
-}
-
-static void lata_gen_tb_exit_request_slow_path(TranslationBlock *tb,
-                                               IR2_OPND slow_exit)
-{
+    IR2_OPND fast_path = ir2_opnd_new_type(IR2_OPND_LABEL);
     IR2_OPND ir2_opnd_addr;
     int64_t curr_ins_pos, exit_offset;
 
-    la_label(slow_exit);
+    la_ld_w(t0_ir2_opnd, env_ir2_opnd, env_offset_exit_request());
+    /*
+     * Keep the slow PC-store/exit sequence right next to the check.  It used
+     * to live after the TB's unlink stubs, which TU code compaction moved to
+     * the cold tail; on large TUs the forward conditional branch could then
+     * exceed bcc16 reach.  Branch over it locally so the distance is fixed.
+     */
+    la_bge(t0_ir2_opnd, zero_ir2_opnd, fast_path);
 
     /* The request will be handled in C, which needs the current guest PC. */
     lata_gen_a64_update_pc_value(tb->pc);
@@ -256,8 +250,10 @@ static void lata_gen_tb_exit_request_slow_path(TranslationBlock *tb,
     curr_ins_pos = (unsigned long)tb->tc.ptr +
         (lsenv->tr_data->real_ir2_inst_num << 2);
     exit_offset = context_switch_native_to_bt_ret_0 - curr_ins_pos;
+    lata_aot_note_ctx_branch(LATA_AOT_REL_BRANCH_CTX_FROM_NATIVE_RET0);
     ir2_opnd_build(&ir2_opnd_addr, IR2_OPND_IMM, exit_offset >> 2);
     la_b(ir2_opnd_addr);
+    la_label(fast_path);
 }
 
 static void lata_gen_exception_with_syndrome(DisasContext *s, uint32_t excp,
@@ -270,7 +266,7 @@ static void lata_gen_exception_with_syndrome(DisasContext *s, uint32_t excp,
     }
 
     temp = ra_alloc_itemp();
-    li_d(temp, s->pc_curr);
+    lata_aot_emit_guest_ptr(temp, s->pc_curr);
     la_st_d(temp, env_ir2_opnd, env_offset_pc());
     lata_gen_call_helper_prologue(tcg_ctx);
 
@@ -279,7 +275,7 @@ static void lata_gen_exception_with_syndrome(DisasContext *s, uint32_t excp,
     li_d(a1_ir2_opnd, excp);
     li_d(a2_ir2_opnd, syndrome);
 
-    li_d(temp, (uint64_t)helper_exception_with_syndrome);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_exception_with_syndrome);
     la_jirl(ra_ir2_opnd, temp, 0);
 
     s->base->is_jmp = DISAS_NORETURN;
@@ -320,6 +316,7 @@ void lata_emit_tu_unlink_stub(uint64_t guest_pc)
         (lsenv->tr_data->real_ir2_inst_num << 2);
     int64_t exit_offset = context_switch_native_to_bt - curr_ins_pos;
 
+    lata_aot_note_ctx_branch(LATA_AOT_REL_BRANCH_CTX_FROM_NATIVE);
     ir2_opnd_build(&ir2_opnd_addr, IR2_OPND_IMM, exit_offset >> 2);
     la_b(ir2_opnd_addr);
 }
@@ -332,10 +329,10 @@ static void lata_gen_runtime_trace(DisasContext *s)
 
     lata_gen_call_helper_prologue_no_flags(tcg_ctx);
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
-    li_d(a1_ir2_opnd, s->pc_curr);
+    lata_aot_emit_guest_ptr(a1_ir2_opnd, s->pc_curr);
     li_d(a2_ir2_opnd, s->insn);
     li_d(a3_ir2_opnd, s->insn_type);
-    li_d(helper, (uint64_t)lata_debug_runtime_trace);
+    lata_aot_emit_host_ptr(helper, (uintptr_t)lata_debug_runtime_trace);
     la_jirl(ra_ir2_opnd, helper, 0);
     lata_gen_call_helper_epilogue_no_flags(tcg_ctx);
 
@@ -355,11 +352,11 @@ static void lata_gen_trace_mem_store(DisasContext *s, IR2_OPND addr,
 
     helper = ra_alloc_itemp();
     lata_gen_call_helper_prologue_no_flags(tcg_ctx);
-    li_d(a0_ir2_opnd, s->pc_curr);
+    lata_aot_emit_guest_ptr(a0_ir2_opnd, s->pc_curr);
     la_mov64(a1_ir2_opnd, addr);
     li_d(a2_ir2_opnd, size);
     li_d(a3_ir2_opnd, is_vector);
-    li_d(helper, (uint64_t)lata_debug_trace_mem_store);
+    lata_aot_emit_host_ptr(helper, (uintptr_t)lata_debug_trace_mem_store);
     la_jirl(ra_ir2_opnd, helper, 0);
     lata_gen_call_helper_epilogue_no_flags(tcg_ctx);
     free_alloc_gpr(helper);
@@ -413,6 +410,14 @@ static void lata_clean_data_tbi(DisasContext* s, IR2_OPND* dst, IR2_OPND* src, i
         IR2_OPND clean = ra_alloc_itemp();
 
         lata_confine_guest_addr(clean, *src);
+        /*
+         * When dst aliases src the cached copy is no longer referenced.
+         * Evict its cache slot so its itemp can be reused later in this
+         * instruction instead of remaining pinned for the whole translation.
+         */
+        if (dst == src) {
+            lata_gpr_cache_evict_opnd(*src);
+        }
         *dst = clean;
         return;
     }
@@ -912,19 +917,19 @@ static void lata_helper_addl_saturate_s64(DisasContext* ctx, IR2_OPND vreg_d, IR
 {
     IR2_OPND temp = ra_alloc_itemp();
 
-    // li_d(temp, ctx->base->pc_next);
+    // lata_aot_emit_guest_ptr(temp, ctx->base->pc_next);
     // la_st_d(temp, env_ir2_opnd, env_offset_pc());
 
     lata_gen_call_helper_prologue_int(tcg_ctx);
 
-    li_d(temp, (uint64_t)helper_neon_addl_saturate_s64);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_neon_addl_saturate_s64);
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
     la_vpickve2gr_d(a1_ir2_opnd, vreg1, 0);
     la_vpickve2gr_d(a2_ir2_opnd, vreg2, 0);
     la_jirl(ra_ir2_opnd, temp, 0);
     la_vinsgr2vr_d(vreg_d, a0_ir2_opnd, 0);
 
-    li_d(temp, (uint64_t)helper_neon_addl_saturate_s64);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_neon_addl_saturate_s64);
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
     la_vpickve2gr_d(a1_ir2_opnd, vreg1, 1);
     la_vpickve2gr_d(a2_ir2_opnd, vreg2, 1);
@@ -944,33 +949,33 @@ static void lata_helper_addl_saturate_s32(DisasContext* ctx, IR2_OPND vreg_d, IR
 {
     IR2_OPND temp = ra_alloc_itemp();
 
-    // li_d(temp, ctx->base->pc_next);
+    // lata_aot_emit_guest_ptr(temp, ctx->base->pc_next);
     // la_st_d(temp, env_ir2_opnd, env_offset_pc());
 
     lata_gen_call_helper_prologue_int(tcg_ctx);
 
-    li_d(temp, (uint64_t)helper_neon_addl_saturate_s32);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_neon_addl_saturate_s32);
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
     la_vpickve2gr_w(a1_ir2_opnd, vreg1, 0);
     la_vpickve2gr_w(a2_ir2_opnd, vreg2, 0);
     la_jirl(ra_ir2_opnd, temp, 0);
     la_vinsgr2vr_w(vreg_d, a0_ir2_opnd, 0);
 
-    li_d(temp, (uint64_t)helper_neon_addl_saturate_s32);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_neon_addl_saturate_s32);
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
     la_vpickve2gr_w(a1_ir2_opnd, vreg1, 1);
     la_vpickve2gr_w(a2_ir2_opnd, vreg2, 1);
     la_jirl(ra_ir2_opnd, temp, 0);
     la_vinsgr2vr_w(vreg_d, a0_ir2_opnd, 1);
 
-    li_d(temp, (uint64_t)helper_neon_addl_saturate_s32);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_neon_addl_saturate_s32);
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
     la_vpickve2gr_w(a1_ir2_opnd, vreg1, 2);
     la_vpickve2gr_w(a2_ir2_opnd, vreg2, 2);
     la_jirl(ra_ir2_opnd, temp, 0);
     la_vinsgr2vr_w(vreg_d, a0_ir2_opnd, 2);
 
-    li_d(temp, (uint64_t)helper_neon_addl_saturate_s32);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_neon_addl_saturate_s32);
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
     la_vpickve2gr_w(a1_ir2_opnd, vreg1, 3);
     la_vpickve2gr_w(a2_ir2_opnd, vreg2, 3);
@@ -1511,12 +1516,13 @@ static void gen_goto_tb(DisasContext* s, int n, int64_t diff)
     if (qemu_loglevel_mask(CPU_LOG_TB_NOCHAIN)) {
         li_d(a0_ir2_opnd, 0); // do not link
     } else {
-        li_tb(a0_ir2_opnd, (uint64_t)tb | n);
+        lata_aot_emit_tb_ptr(a0_ir2_opnd, tb, n);
     }
 
     int64_t curr_ins_pos = (unsigned long)tb->tc.ptr + (lsenv->tr_data->real_ir2_inst_num << 2);
     int64_t exit_offset = context_switch_native_to_bt - curr_ins_pos;
 
+    lata_aot_note_ctx_branch(LATA_AOT_REL_BRANCH_CTX_FROM_NATIVE);
     ir2_opnd_build(&ir2_opnd_addr, IR2_OPND_IMM, exit_offset >> 2);
     la_b(ir2_opnd_addr);
     set_base_isjump(s);
@@ -1536,6 +1542,7 @@ static void gen_goto_tb_nochain(DisasContext* s, int64_t diff)
         (lsenv->tr_data->real_ir2_inst_num << 2);
     int64_t exit_offset = context_switch_native_to_bt - curr_ins_pos;
 
+    lata_aot_note_ctx_branch(LATA_AOT_REL_BRANCH_CTX_FROM_NATIVE);
     ir2_opnd_build(&ir2_opnd_addr, IR2_OPND_IMM, exit_offset >> 2);
     la_b(ir2_opnd_addr);
 }
@@ -1797,7 +1804,7 @@ static bool trans_BL(DisasContext* s)
     }
 
     IR2_OPND x30 = alloc_gpr_dst(30);
-    li_d(x30, s->base->pc_next); /* BL setting X30 to PC+4 */
+    lata_aot_emit_guest_ptr(x30, s->base->pc_next); /* BL setting X30 to PC+4 */
     store_gpr_dst(30, x30);
 
     lata_reset_btype(s);
@@ -1966,7 +1973,7 @@ static bool trans_BLR(DisasContext* s)
         la_ori(reg_n, x30, 0);
     }
 
-    li_d(x30, s->base->pc_next); /* BL setting X30 to PC+4 */
+    lata_aot_emit_guest_ptr(x30, s->base->pc_next); /* BL setting X30 to PC+4 */
     store_gpr_dst(30, x30);
 
     lata_set_btype_for_blr(s);
@@ -2192,6 +2199,9 @@ static bool trans_DSB_DMB(DisasContext* s)
 
 static bool trans_ISB(DisasContext* s)
 {
+    if (clearGprHigh) {
+        clear_gpr_high_boundaries();
+    }
     lata_reset_btype(s);
     gen_goto_tb(s, 0, 4);
     return true;
@@ -2201,6 +2211,9 @@ static bool trans_SB(DisasContext* s)
 {
     if (!dc_isar_feature(aa64_sb, s)) {
         return false;
+    }
+    if (clearGprHigh) {
+        clear_gpr_high_boundaries();
     }
     /*
      * TODO: There is no speculation barrier opcode for TCG;
@@ -2395,7 +2408,7 @@ static bool trans_CRYPTO(DisasContext* s)
             li_d(temp, 0x101);
             la_mov64(a3_ir2_opnd, temp);
         }
-        li_d(temp, (uint64_t)helper_func);
+        lata_aot_emit_host_ptr(temp, (uintptr_t)helper_func);
         la_jirl(ra_ir2_opnd, temp, 0);
         lata_gen_call_helper_epilogue_int(tcg_ctx);
         free_alloc_gpr(temp);
@@ -2488,7 +2501,7 @@ static bool trans_CRYPTO(DisasContext* s)
             li_d(temp, 0x101);
             la_mov64(a3_ir2_opnd, temp);
         }
-        li_d(temp, (uint64_t)helper_func);
+        lata_aot_emit_host_ptr(temp, (uintptr_t)helper_func);
         la_jirl(ra_ir2_opnd, temp, 0);
         lata_gen_call_helper_epilogue_int(tcg_ctx);
         free_alloc_gpr(temp);
@@ -2585,7 +2598,7 @@ static bool trans_CRYPTO(DisasContext* s)
             la_add_d(a2_ir2_opnd, env_ir2_opnd, temp);
             li_d(temp, desc_val);
             la_mov64(a3_ir2_opnd, temp);
-            li_d(temp, (uint64_t)tt_func);
+            lata_aot_emit_host_ptr(temp, (uintptr_t)tt_func);
             la_jirl(ra_ir2_opnd, temp, 0);
             lata_gen_call_helper_epilogue_int(tcg_ctx);
             free_alloc_gpr(temp);
@@ -2609,7 +2622,7 @@ static bool trans_CRYPTO(DisasContext* s)
                 la_add_d(a1_ir2_opnd, env_ir2_opnd, temp);
                 li_d(temp, 0x101);
                 la_mov64(a2_ir2_opnd, temp);
-                li_d(temp, (uint64_t)helper_crypto_sha512su0);
+                lata_aot_emit_host_ptr(temp, (uintptr_t)helper_crypto_sha512su0);
                 la_jirl(ra_ir2_opnd, temp, 0);
             } else if (opcode_2r == 1) {
                 if (!dc_isar_feature(aa64_sm4, s)) {
@@ -2624,7 +2637,7 @@ static bool trans_CRYPTO(DisasContext* s)
                 la_add_d(a2_ir2_opnd, env_ir2_opnd, temp);
                 li_d(temp, 0x101);
                 la_mov64(a3_ir2_opnd, temp);
-                li_d(temp, (uint64_t)helper_crypto_sm4e);
+                lata_aot_emit_host_ptr(temp, (uintptr_t)helper_crypto_sm4e);
                 la_jirl(ra_ir2_opnd, temp, 0);
             } else {
                 lata_gen_call_helper_epilogue_int(tcg_ctx);
@@ -2691,7 +2704,7 @@ static bool trans_CRYPTO(DisasContext* s)
             la_add_d(a2_ir2_opnd, env_ir2_opnd, temp);
             li_d(temp, 0x101);
             la_mov64(a3_ir2_opnd, temp);
-            li_d(temp, (uint64_t)func3);
+            lata_aot_emit_host_ptr(temp, (uintptr_t)func3);
             la_jirl(ra_ir2_opnd, temp, 0);
             lata_gen_call_helper_epilogue_int(tcg_ctx);
             free_alloc_gpr(temp);
@@ -2856,7 +2869,7 @@ static bool trans_MSR_i_SVCR(DisasContext* s)
 static void lata_helper_access_check_sysReg(DisasContext* ctx, void* la_ri, uint32_t key, uint32_t syndrome, uint32_t isread)
 {
     IR2_OPND temp = ra_alloc_itemp();
-    li_d(temp, ctx->base->pc_next);
+    lata_aot_emit_guest_ptr(temp, ctx->base->pc_next);
     la_st_d(temp, env_ir2_opnd, env_offset_pc());
     lata_gen_call_helper_prologue(tcg_ctx);
 
@@ -2864,7 +2877,7 @@ static void lata_helper_access_check_sysReg(DisasContext* ctx, void* la_ri, uint
     li_d(a1_ir2_opnd, key);
     li_d(a2_ir2_opnd, syndrome);
     li_d(a3_ir2_opnd, isread);
-    li_d(temp, (uint64_t)helper_access_check_cp_reg);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_access_check_cp_reg);
     la_jirl(ra_ir2_opnd, temp, 0);
 
     /*
@@ -2887,7 +2900,7 @@ static void lata_helper_get_sysReg(DisasContext* ctx, uint32_t key, int rt, void
     IR2_OPND temp = ra_alloc_itemp();
     IR2_OPND no_lookup = ir2_opnd_new_type(IR2_OPND_LABEL);
     IR2_OPND set_reg = ir2_opnd_new_type(IR2_OPND_LABEL);
-    li_d(temp, ctx->base->pc_next);
+    lata_aot_emit_guest_ptr(temp, ctx->base->pc_next);
     la_st_d(temp, env_ir2_opnd, env_offset_pc());
     lata_gen_call_helper_prologue(tcg_ctx);
 
@@ -2898,7 +2911,7 @@ static void lata_helper_get_sysReg(DisasContext* ctx, uint32_t key, int rt, void
 
     /* la_ri == NULL, helper_lookup_cp_reg */
     li_d(a1_ir2_opnd, key);
-    li_d(temp, (uint64_t)helper_lookup_cp_reg);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_lookup_cp_reg);
     la_jirl(ra_ir2_opnd, temp, 0);
     la_mov64(a1_ir2_opnd, a0_ir2_opnd);
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
@@ -2910,7 +2923,7 @@ static void lata_helper_get_sysReg(DisasContext* ctx, uint32_t key, int rt, void
 
     /* helper_get_cp_reg64 */
     la_label(set_reg);
-    li_d(temp, (uint64_t)helper_get_cp_reg64);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_get_cp_reg64);
     la_jirl(ra_ir2_opnd, temp, 0);
 
     la_st_d(a0_ir2_opnd, env_ir2_opnd, env_offset_gpr(rt));
@@ -2927,7 +2940,7 @@ static void lata_helper_set_sysReg(DisasContext* ctx, uint32_t key, int rt, void
     IR2_OPND temp = ra_alloc_itemp();
     IR2_OPND no_lookup = ir2_opnd_new_type(IR2_OPND_LABEL);
     IR2_OPND set_reg = ir2_opnd_new_type(IR2_OPND_LABEL);
-    li_d(temp, ctx->base->pc_next);
+    lata_aot_emit_guest_ptr(temp, ctx->base->pc_next);
     la_st_d(temp, env_ir2_opnd, env_offset_pc());
     lata_gen_call_helper_prologue(tcg_ctx);
 
@@ -2938,7 +2951,7 @@ static void lata_helper_set_sysReg(DisasContext* ctx, uint32_t key, int rt, void
 
     /* la_ri == NULL, helper_lookup_cp_reg */
     li_d(a1_ir2_opnd, key);
-    li_d(temp, (uint64_t)helper_lookup_cp_reg);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_lookup_cp_reg);
     la_jirl(ra_ir2_opnd, temp, 0);
     la_mov64(a1_ir2_opnd, a0_ir2_opnd);
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
@@ -2950,7 +2963,7 @@ static void lata_helper_set_sysReg(DisasContext* ctx, uint32_t key, int rt, void
 
     la_label(set_reg);
     la_ld_d(a2_ir2_opnd, env_ir2_opnd, env_offset_gpr(rt));
-    li_d(temp, (uint64_t)helper_set_cp_reg64);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_set_cp_reg64);
     la_jirl(ra_ir2_opnd, temp, 0);
 
     lata_gen_call_helper_epilogue(tcg_ctx);
@@ -2961,7 +2974,7 @@ static void lata_helper_set_sysReg(DisasContext* ctx, uint32_t key, int rt, void
 static void lata_helper_dc_zva(DisasContext* s, int rt)
 {
     IR2_OPND temp = ra_alloc_itemp();
-    li_d(temp, s->base->pc_next);
+    lata_aot_emit_guest_ptr(temp, s->base->pc_next);
     la_st_d(temp, env_ir2_opnd, env_offset_pc());
     lata_gen_call_helper_prologue_int(tcg_ctx);
 
@@ -2975,7 +2988,7 @@ static void lata_helper_dc_zva(DisasContext* s, int rt)
 
     la_mov64(a0_ir2_opnd, env_ir2_opnd);
     la_mov64(a1_ir2_opnd, temp);
-    li_d(temp, (uint64_t)helper_dc_zva);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_dc_zva);
     la_jirl(ra_ir2_opnd, temp, 0);
 
     lata_gen_call_helper_epilogue_int(tcg_ctx);
@@ -3187,7 +3200,7 @@ static bool trans_SVC(DisasContext* s)
      */
     IR2_OPND temp = ra_alloc_itemp();
 
-    li_d(temp, s->base->pc_next);
+    lata_aot_emit_guest_ptr(temp, s->base->pc_next);
     la_st_d(temp, env_ir2_opnd, env_offset_pc());
     lata_gen_call_helper_prologue(tcg_ctx);
 
@@ -3196,7 +3209,7 @@ static bool trans_SVC(DisasContext* s)
     li_d(a1_ir2_opnd, EXCP_SWI);
     li_d(a2_ir2_opnd, syn_aa64_svc(a->imm));
 
-    li_d(temp, (uint64_t)helper_exception_with_syndrome);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_exception_with_syndrome);
     la_jirl(ra_ir2_opnd, temp, 0);
 
     s->base->is_jmp = DISAS_NORETURN;
@@ -3225,7 +3238,7 @@ static bool trans_BRK(DisasContext* s)
 
     IR2_OPND temp = ra_alloc_itemp();
 
-    li_d(temp, s->base->pc_next);
+    lata_aot_emit_guest_ptr(temp, s->base->pc_next);
     la_st_d(temp, env_ir2_opnd, env_offset_pc());
     lata_gen_call_helper_prologue(tcg_ctx);
 
@@ -3233,7 +3246,7 @@ static bool trans_BRK(DisasContext* s)
     li_d(a1_ir2_opnd, EXCP_BKPT);
     li_d(a2_ir2_opnd, syn_aa64_bkpt(a->imm));
 
-    li_d(temp, (uint64_t)helper_exception_with_syndrome);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_exception_with_syndrome);
     la_jirl(ra_ir2_opnd, temp, 0);
 
     free_alloc_gpr(temp);
@@ -3538,7 +3551,7 @@ static void lata_store_exclusive(DisasContext* s, int rs, int rt, int rt2,
                 }
             }
 
-            li_d(helper, (uint64_t)lata_stxp_pair);
+            lata_aot_emit_host_ptr(helper, (uintptr_t)lata_stxp_pair);
             la_jirl(ra_ir2_opnd, helper, 0);
             la_st_d(a0_ir2_opnd, env_ir2_opnd, env_offset(exclusive_memdata));
             lata_gen_call_helper_epilogue_int(tcg_ctx);
@@ -4078,7 +4091,7 @@ static bool trans_LD_lit(DisasContext* s)
      * The literal may live anywhere in the 64-bit guest address space, so
      * materialize the full address instead of assuming it fits in 32 bits.
      */
-    li_d(reg_d, addr);
+    lata_aot_emit_guest_ptr(reg_d, addr);
     switch (memop) {
         case MO_64:
             la_ld_d(reg_d, reg_d, 0);
@@ -4116,7 +4129,7 @@ static bool trans_LD_lit_v(DisasContext* s)
     IR2_OPND reg_a = ra_alloc_itemp();
     bool high_clean;
 
-    li_d(reg_a, addr);
+    lata_aot_emit_guest_ptr(reg_a, addr);
     high_clean = assist_trans_LDR_v_i(&vreg_d, &reg_a, 0, a->sz, a->rt);
 
     if (a->sz < 4) {
@@ -5556,7 +5569,7 @@ static bool do_lse_atomic(DisasContext* s, LATALseAtomicOp op)
             la_dbar(0);
         }
         helper = ra_alloc_itemp();
-        li_d(helper, (uint64_t)lata_narrow_atomic);
+        lata_aot_emit_host_ptr(helper, (uintptr_t)lata_narrow_atomic);
         la_jirl(ra_ir2_opnd, helper, 0);
         free_alloc_gpr(helper);
         if (acquire) {
@@ -6248,7 +6261,7 @@ static bool trans_ADR(DisasContext* s)
 {
     arg_ri* a = &(s->arg.f_ri);
     IR2_OPND reg_d = alloc_gpr_dst(a->rd);
-    li_d(reg_d, (int64_t)(a->imm + s->pc_curr));
+    lata_aot_emit_guest_ptr(reg_d, (uint64_t)(a->imm + s->pc_curr));
 
     if (a->rd != 31 && arm_la_map[a->rd] >= 0 && clearGprHigh) {
         set_w_write_flag(a->rd, TRUE);
@@ -6267,7 +6280,7 @@ static bool trans_ADRP(DisasContext* s)
     /* The page offset is ok for CF_PCREL. */
     offset -= s->pc_curr & 0xfff;
     IR2_OPND reg_d = alloc_gpr_dst(a->rd);
-    li_d(reg_d, (int64_t)(offset + s->pc_curr));
+    lata_aot_emit_guest_ptr(reg_d, (uint64_t)(offset + s->pc_curr));
 
     if (a->rd != 31 && arm_la_map[a->rd] >= 0 && clearGprHigh) {
         set_w_write_flag(a->rd, TRUE);
@@ -8931,7 +8944,7 @@ static void gen_fp_frint_helper(DisasContext *s, IR2_OPND vreg_d,
                                : (void *)helper_frint64_d;
     }
 
-    li_d(temp, s->base->pc_next);
+    lata_aot_emit_guest_ptr(temp, s->base->pc_next);
     la_st_d(temp, env_ir2_opnd, env_offset_pc());
     lata_gen_call_helper_prologue(tcg_ctx);
 
@@ -8951,7 +8964,7 @@ static void gen_fp_frint_helper(DisasContext *s, IR2_OPND vreg_d,
         la_stx_w(a2_ir2_opnd, env_ir2_opnd, temp);
     }
 
-    li_d(temp, (uint64_t)helper_func);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_func);
     la_jirl(ra_ir2_opnd, temp, 0);
 
     if (is_single) {
@@ -10425,7 +10438,7 @@ static void handle_fpfpcvt(DisasContext* s, int rd, int rn, int opcode,
             IR2_OPND temp = ra_alloc_itemp();
             IR2_OPND reg_d = alloc_gpr_dst(rd);
 
-            li_d(temp, s->base->pc_next);
+            lata_aot_emit_guest_ptr(temp, s->base->pc_next);
             la_st_d(temp, env_ir2_opnd, env_offset_pc());
             lata_gen_call_helper_prologue(tcg_ctx);
 
@@ -10451,30 +10464,30 @@ static void handle_fpfpcvt(DisasContext* s, int rd, int rn, int opcode,
                 case 1: /* float64 */
                     if (is_signed) {
                         if (sf) {
-                            li_d(temp, (uint64_t)helper_vfp_tosqd);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_tosqd);
                         } else {
-                            li_d(temp, (uint64_t)helper_vfp_tosld);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_tosld);
                         }
                     } else {
                         if (sf) {
-                            li_d(temp, (uint64_t)helper_vfp_touqd);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_touqd);
                         } else {
-                            li_d(temp, (uint64_t)helper_vfp_tould);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_tould);
                         }
                     }
                     break;
                 case 0: /* float32 */
                     if (is_signed) {
                         if (sf) {
-                            li_d(temp, (uint64_t)helper_vfp_tosqs);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_tosqs);
                         } else {
-                            li_d(temp, (uint64_t)helper_vfp_tosls);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_tosls);
                         }
                     } else {
                         if (sf) {
-                            li_d(temp, (uint64_t)helper_vfp_touqs);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_touqs);
                         } else {
-                            li_d(temp, (uint64_t)helper_vfp_touls);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_touls);
                         }
                     }
                     break;
@@ -10494,14 +10507,14 @@ static void handle_fpfpcvt(DisasContext* s, int rd, int rn, int opcode,
                     la_mov64(a0_ir2_opnd, reg_d);
                     if (is_signed) {
                         if (sf)
-                            li_d(temp, (uint64_t)helper_vfp_tosqs);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_tosqs);
                         else
-                            li_d(temp, (uint64_t)helper_vfp_tosls);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_tosls);
                     } else {
                         if (sf)
-                            li_d(temp, (uint64_t)helper_vfp_touqs);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_touqs);
                         else
-                            li_d(temp, (uint64_t)helper_vfp_touls);
+                            lata_aot_emit_host_ptr(temp, (uintptr_t)helper_vfp_touls);
                     }
                     free_alloc_fpr(vtemp_h);
                     free_alloc_fpr(vtemp_s);
@@ -10769,7 +10782,7 @@ static void handle_fjcvtzs(DisasContext* s, int rd, int rn)
     la_b(label_done);
 
     la_label(label_fallback);
-    li_d(tmp, s->base->pc_next);
+    lata_aot_emit_guest_ptr(tmp, s->base->pc_next);
     la_st_d(tmp, env_ir2_opnd, env_offset_pc());
     if (arm_la_fmap[rn] >= 0) {
         vector_store_to_env(rn, ir2_opnd_new(IR2_OPND_FPR, arm_la_fmap[rn]));
@@ -10779,7 +10792,7 @@ static void handle_fjcvtzs(DisasContext* s, int rd, int rn)
     la_ldx_d(a0_ir2_opnd, env_ir2_opnd, tmp);
     li_d(tmp, env_offset_fpstatus());
     la_add_d(a1_ir2_opnd, env_ir2_opnd, tmp);
-    li_d(tmp, (uint64_t)helper_fjcvtzs);
+    lata_aot_emit_host_ptr(tmp, (uintptr_t)helper_fjcvtzs);
     la_jirl(ra_ir2_opnd, tmp, 0);
     la_srli_d(flags, a0_ir2_opnd, 32);
     la_bnez(flags, label_fallback_inexact);
@@ -11058,7 +11071,7 @@ static void disas_simd_tb(DisasContext* s, uint32_t insn)
     }
     IR2_OPND temp = ra_alloc_itemp();
 
-    li_d(temp, s->base->pc_next);
+    lata_aot_emit_guest_ptr(temp, s->base->pc_next);
     la_st_d(temp, env_ir2_opnd, env_offset_pc());
 
     lata_gen_call_helper_prologue_int(tcg_ctx);
@@ -11069,7 +11082,7 @@ static void disas_simd_tb(DisasContext* s, uint32_t insn)
     la_add_d(a0_ir2_opnd, a0_ir2_opnd, a2_ir2_opnd);
     la_add_d(a1_ir2_opnd, a1_ir2_opnd, a2_ir2_opnd);
     li_d(a3_ir2_opnd, simd_desc(is_q ? 16 : 8, vec_full_reg_size(s), (len << 6) | (is_tbx << 5) | rn));
-    li_d(temp, (int64_t)helper_simd_tblx);
+    lata_aot_emit_host_ptr(temp, (uintptr_t)helper_simd_tblx);
     la_jirl(ra_ir2_opnd, temp, 0);
     lata_gen_call_helper_epilogue_int(tcg_ctx);
 
@@ -15406,7 +15419,7 @@ static bool gen_simd_fcvt_fpint_helper(DisasContext* s, int opcode,
         vector_store_to_env(rn, ir2_opnd_new(IR2_OPND_FPR, arm_la_fmap[rn]));
     }
 
-    li_d(off, s->base->pc_next);
+    lata_aot_emit_guest_ptr(off, s->base->pc_next);
     la_st_d(off, env_ir2_opnd, env_offset_pc());
     lata_gen_call_helper_prologue(tcg_ctx);
 
@@ -15425,7 +15438,7 @@ static bool gen_simd_fcvt_fpint_helper(DisasContext* s, int opcode,
             li_d(a1_ir2_opnd, 0);
             li_d(off, env_offset_fpstatus());
             la_add_d(a2_ir2_opnd, env_ir2_opnd, off);
-            li_d(helper, (uint64_t)(is_unsigned ? helper_vfp_touqd : helper_vfp_tosqd));
+            lata_aot_emit_host_ptr(helper, (uintptr_t)(is_unsigned ? helper_vfp_touqd : helper_vfp_tosqd));
             la_jirl(ra_ir2_opnd, helper, 0);
             li_d(off, env_offset_fpr(rd) + i * 8);
             la_stx_d(a0_ir2_opnd, env_ir2_opnd, off);
@@ -15437,7 +15450,7 @@ static bool gen_simd_fcvt_fpint_helper(DisasContext* s, int opcode,
             li_d(a1_ir2_opnd, 0);
             li_d(off, env_offset_fpstatus());
             la_add_d(a2_ir2_opnd, env_ir2_opnd, off);
-            li_d(helper, (uint64_t)(is_unsigned ? helper_vfp_touls : helper_vfp_tosls));
+            lata_aot_emit_host_ptr(helper, (uintptr_t)(is_unsigned ? helper_vfp_touls : helper_vfp_tosls));
             la_jirl(ra_ir2_opnd, helper, 0);
             li_d(off, env_offset_fpr(rd) + i * 4);
             la_stx_w(a0_ir2_opnd, env_ir2_opnd, off);
@@ -22432,7 +22445,9 @@ void get_last_info(TranslationBlock* tb, DisasContext* s)
 
 static void set_base_isjump(DisasContext* s)
 {
-    if (ir1_is_branch(s) || ir1_is_jmp(s) || ir1_is_call(s) || ir1_is_ret(s) || ir1_is_syscall(s)) {
+    if (ir1_is_branch(s) || ir1_is_jmp(s) || ir1_is_call(s) || ir1_is_ret(s) ||
+        ir1_is_syscall(s) || s->insn_type == AARCH64_A64_ISB ||
+        s->insn_type == AARCH64_A64_SB) {
         s->base->is_jmp = DISAS_NORETURN;
         return;
     }
@@ -22806,12 +22821,8 @@ bool tr_ir2_generate(struct TranslationBlock* tb)
     lata_df_begin_translate(tb);
     lata_vec_dirty_reset();
 
-    bool has_exit_request_slow = false;
-    IR2_OPND exit_request_slow;
-
     if (!(tb->cflags & CF_NOIRQ)) {
-        lata_gen_tb_exit_request_check(tb, &exit_request_slow);
-        has_exit_request_slow = true;
+        lata_gen_tb_exit_request_check(tb);
     }
 
     for (i = 0; i < ir1_nr; ++i) {
@@ -22842,6 +22853,8 @@ bool tr_ir2_generate(struct TranslationBlock* tb)
             last_is_jmp = DISAS_NEXT;
             lata_gpr_cache_end_insn();
             lata_df_advance_insn();
+            lata_aot_note_unwind(pir1->pc_curr,
+                                 (lsenv->tr_data->real_ir2_inst_num) << 2);
 #ifndef CONFIG_LATA_TU
             tcg_ctx->gen_insn_end_off[i] =
                 (lsenv->tr_data->real_ir2_inst_num) << 2;
@@ -22873,6 +22886,8 @@ bool tr_ir2_generate(struct TranslationBlock* tb)
 #endif
             lata_gpr_cache_end_insn();
             lata_df_advance_insn();
+            lata_aot_note_unwind(pir1->pc_curr,
+                                 (lsenv->tr_data->real_ir2_inst_num) << 2);
             last_is_jmp = DISAS_NORETURN;
             pir1 += 1; // update true pir1 for tb stop check
             break;
@@ -22898,6 +22913,8 @@ bool tr_ir2_generate(struct TranslationBlock* tb)
          * straight-line vector sequence cannot exhaust the host-temp pool. */
         lsenv->tr_data->ftemp_status = 0;
         lata_df_advance_insn();
+        lata_aot_note_unwind(pir1->pc_curr,
+                             (lsenv->tr_data->real_ir2_inst_num) << 2);
 #ifndef CONFIG_LATA_TU
         tcg_ctx->gen_insn_end_off[i] = (lsenv->tr_data->real_ir2_inst_num) << 2;
         tcg_ctx->gen_insn_data[i * TARGET_INSN_START_WORDS] = pir1->pc_curr;
@@ -22940,16 +22957,6 @@ bool tr_ir2_generate(struct TranslationBlock* tb)
 #ifdef CONFIG_LATA_TU
     gen_tu_unlink_stubs(tb);
 #endif
-
-    if (has_exit_request_slow) {
-        IR2_OPND after_slow = ir2_opnd_new_type(IR2_OPND_LABEL);
-
-        /* Defensive: the main path always terminates, but never let an
-         * unexpected fallthrough run the cold exit block. */
-        la_b(after_slow);
-        lata_gen_tb_exit_request_slow_path(tb, exit_request_slow);
-        la_label(after_slow);
-    }
 
     lata_df_end_translate();
     return true;
